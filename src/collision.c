@@ -1856,7 +1856,7 @@ void DO_MOVING_PLATFORM_COMMAND(obj_t* obj) {
 //2F378
 void DoPTGRAPPINPoingCollision(obj_t* obj, s16 sprite) {
     if (RayEvts.grap && ray_mode != MODE_3_MORT_DE_RAYMAN) {
-        if (Abs((ray.y + ray.offset_by) - obj->y + obj->offset_by) < 250) {
+        if (Abs((ray.y + ray.offset_by) - (obj->y + obj->offset_by)) < 250) {
             SET_RAY_BALANCE();
             id_obj_grapped = obj->id;
             s16 angle = ANGLE_RAYMAN(obj);
@@ -2164,7 +2164,7 @@ void DO_ROLL_EYES(obj_t* obj) {
             obj->iframes_timer = 60;
             if (
                     (temp_a0_3 >= -0x33) && (temp_s2 >= -0x23) &&
-                    (temp_a0_3 < 0x131) && (temp_s2 < 0xEB)
+                    (temp_a0_3 < 0x131) && (temp_s2 < SCREEN_HEIGHT - 5)
                     )
             {
                 DO_REDEYE_FIRE(obj->x, obj->y, fire_par_3);

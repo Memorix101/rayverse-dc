@@ -258,10 +258,10 @@ typedef struct {
 
 typedef struct poing_t {
 	s32 y_16; // Fixed-point y pos value?
-	u16 field_4;
+	u16 initial_charge_q8;
 	u16 speed_x;
 	u16 charge;
-	u16 field_A;
+	u16 charge_decrement;
 	u8 sub_etat; // Normal: 1,3,5, Gold: 8,10,12
 	u8 is_returning;
 	u8 is_active;
@@ -682,9 +682,9 @@ typedef struct def_sprite_t {
 } def_sprite_t;
 
 typedef struct flocon_t {
-    s16 field_0;
-    s16 field_2;
-    s16 field_4;
+    s16 x_unprojected;
+    s16 y_unprojected;
+    s16 projection_depth;
     u8 field_6;
     u8 field_7;
 } flocon_t;

@@ -1444,7 +1444,7 @@ u8 bonus_taken(s16 obj_id);
 void storeWorldInfoAcces(void);
 void retrieveWorldInfoAccess(void);
 void file_size(void);
-void SaveGameOnDisk(u8 which_save);
+bool SaveGameOnDisk(u8 which_save);
 bool LoadGameOnDisk(u8 which_save);
 bool LoadInfoGame(u8 which_save);
 bool SaveOptionsOnDisk(void);

@@ -15,9 +15,9 @@ void pmamaFollowsShip(obj_t* obj) {
 void init_couteaux(void) {
     // NOTE(Falcury): PS1 and PC versions seem functionally identical.
     u8 cout_ind = 0;
-    u8 i = 0;
+    s16 i = 0;
     obj_t *obj = &level.objects[i];
-    u8 nb_objs = level.nb_objects;
+    s16 nb_objs = level.nb_objects;
 
     while (i < (s16) nb_objs) {
         if (cout_ind > 4)
@@ -1025,14 +1025,12 @@ void DO_COU_ATTER(obj_t* obj) {
 
 //663B0
 void DO_PMA_ATTER(obj_t* obj) {
-    // NOTE(Falcury): PS1 and PC versions seem functionally identical.
+    // Unlike PS1, PC only shakes on landing in substate 5 and plays sound 62 there.
     if (obj->main_etat == 2) {
         if (obj->sub_etat == 7) {
             obj->speed_x = 0;
             obj->speed_y = 0;
             recale_position(obj);
-            if (screen_trembling == 0)
-                screen_trembling = 1;
             set_main_and_sub_etat(obj, 2, 8);
         } else if (obj->sub_etat == 5) {
             obj->speed_x = 0;
@@ -1041,6 +1039,7 @@ void DO_PMA_ATTER(obj_t* obj) {
                 if (obj->param == 0) {
                     recale_position(obj);
                     allocateLandingSmoke(obj);
+                    PlaySnd(62, obj->id);
                     obj->param = 1;
                 }
                 screen_trembling = 1;

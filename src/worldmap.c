@@ -759,9 +759,10 @@ void DO_RAYMAN_IN_WLD_MAP(void) {
                 ) {
                     // Erase previously saved game?
                     if (confirmation_msg(3)) {
-                        SaveGameOnDisk(fichier_selectionne);
-                        PASTILLES_SAUVE_SAVED(num_world_choice);
-                        CHANGE_STAGE_NAMES();
+                        if (!SaveGameOnDisk(fichier_selectionne)) {
+                            PASTILLES_SAUVE_SAVED(num_world_choice);
+                            CHANGE_STAGE_NAMES();
+                        }
                     }
                 }
             } else {
@@ -965,7 +966,10 @@ void INIT_SAVE_CHOICE(void) {
     basex = 40;
     sortie_save = 0;
     for (s32 i = 0; i < NBRE_SAVE; ++i) {
-        LoadInfoGame(i + 1);
+        if (LoadInfoGame(i + 1)) {
+            save_ray[i][0] = '\0';
+            memset(&LoadInfoRay[i], 0, sizeof(LoadInfoRay[i]));
+        }
     }
 }
 
@@ -1173,16 +1177,22 @@ void REALISATION_ACTION(void) {
             }
 
             if (perform_copy) {
+                // A failed/truncated source must not be copied from stale globals.
+                if (LoadGameOnDisk(fichier_a_copier)) {
+                    message_box("Could not load the save to copy.");
+                    fichier_selectionne = 0;
+                    realisation_effectuee = 1;
+                    break;
+                }
                 fichier_selectionne = positiony;
 
-                /* Keep the old destination name so cancelling name entry can
-                 * restore it, then install the source state for SaveGameOnDisk.
+                /* The source state is now loaded. Keep the old destination name
+                 * so cancelling name entry can restore it, then copy the summary.
                  * PC copies the four adjacent summary bytes individually. */
                 memcpy(save_ray_copy, save_ray[destination_index], sizeof(save_ray_copy));
                 memcpy(save_ray[destination_index], save_ray[source_index],
                        sizeof(save_ray[destination_index]));
                 LoadInfoRay[destination_index] = LoadInfoRay[source_index];
-                LoadGameOnDisk(fichier_a_copier);
             }
 
             realisation_effectuee = 1;
@@ -1208,9 +1218,13 @@ void REALISATION_ACTION(void) {
                 INIT_NEW_GAME();
             } else {
                 fichier_existant = 1;
-                LoadGameOnDisk(fichier_selectionne);
-                sortie_save = 1;
-                new_world = 1;
+                if (!LoadGameOnDisk(fichier_selectionne)) {
+                    sortie_save = 1;
+                    new_world = 1;
+                } else {
+                    message_box("Could not load the save.");
+                    realisation_effectuee = 1;
+                }
             }
         } break;
     }

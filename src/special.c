@@ -621,7 +621,11 @@ void DO_TIR(obj_t* obj) {
                             test_3 = (s16) var_a2;
                             temp_v0_2 = obj->x - ray.x;
 
-                            if (temp_v0_2 >= 0) {
+                            if (temp_v0_2 == 0) {
+                                // PC divides by zero when Rayman is exactly above/below
+                                // the hunter. Use a level launch in this undefined case.
+                                var_v0 = 0;
+                            } else if (temp_v0_2 > 0) {
                                 var_v0 = (temp_v1_6 / temp_v0_2) - test_3;
                             } else {
                                 temp_v0_3 = ray.x - obj->x;
@@ -1276,7 +1280,7 @@ void DO_CORDE_CASSE(obj_t* obj) {
     /* 3EB50 80163350 -O2 -msoft-float */
     s16 i;
     obj_t *cur_obj;
-    u8 nb_objs;
+    s16 nb_objs;
 
     set_sub_etat(obj, 21);
     if (level.objects[pierreAcorde_obj_id].hit_points == 10) {
@@ -1310,7 +1314,7 @@ void DO_FUMEE_CORDE(s16 x, s16 y) {
     /* 3EC84 80163484 -O2 -msoft-float */
     s16 i = 0;
     obj_t *cur_obj = &level.objects[i];
-    u8 nb_objs = level.nb_objects;
+    s16 nb_objs = level.nb_objects;
 
     while (i < nb_objs)
     {

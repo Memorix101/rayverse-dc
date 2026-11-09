@@ -20,20 +20,14 @@ void add_one_floc(void) {
 
     s16 unk_1 = myRand(511);
     s16 i = LEN(floc_ind) - 1;
-    s16 done = false;
-
-    while (!done)
-    {
-        if (floc_ind[i] < unk_1)
-        {
-            done = true;
-            nb_floc[i]++;
-        }
-        i--;
+    // DOS walks below floc_ind when the random value is zero. Use band zero
+    // for that case, preserving the original strict comparison elsewhere.
+    while (i > 0 && floc_ind[i] >= unk_1) {
+        --i;
     }
 
-    if (nb_floc[i + 1] > tot_nb_flocs[i + 1])
-        nb_floc[i + 1]--;
+    if (nb_floc[i] < tot_nb_flocs[i])
+        ++nb_floc[i];
 }
 
 //5B8A4
@@ -133,9 +127,9 @@ void init_flocons(void) {
                     unk_6 = get_proj_y(unk_2, unk_4);
                 } while ((u16) (unk_5 + unk_1) > SCREEN_WIDTH - 2);
             } while ((u16) (unk_6 + unk_1) > SCREEN_HEIGHT - 2);
-            flocon_tab[flc_i].field_0 = unk_3;
-            flocon_tab[flc_i].field_2 = unk_4;
-            flocon_tab[flc_i].field_4 = unk_2;
+            flocon_tab[flc_i].x_unprojected = unk_3;
+            flocon_tab[flc_i].y_unprojected = unk_4;
+            flocon_tab[flc_i].projection_depth = unk_2;
             flc_i++;
             j++;
         }
@@ -207,18 +201,18 @@ void do_flocons(s16 x, s16 y, s16 x_old, s16 y_old) {
         flc_i_2 = flc_i_1;
         while (flc_i_2 < unk_2)
         {
-            cur_floc->field_0 += unk_x_3;
-            cur_floc->field_2 += unk_y_3;
+            cur_floc->x_unprojected += unk_x_3;
+            cur_floc->y_unprojected += unk_y_3;
 
-            if (cur_floc->field_0 > x_320)
-                cur_floc->field_0 = x_0;
-            else if (cur_floc->field_0 < x_0)
-                cur_floc->field_0 = x_320;
+            if (cur_floc->x_unprojected > x_320)
+                cur_floc->x_unprojected = x_0;
+            else if (cur_floc->x_unprojected < x_0)
+                cur_floc->x_unprojected = x_320;
 
-            if (cur_floc->field_2 > y_200)
-                cur_floc->field_2 = y_0;
-            else if (cur_floc->field_2 < y_0)
-                cur_floc->field_2 = y_200;
+            if (cur_floc->y_unprojected > y_200)
+                cur_floc->y_unprojected = y_0;
+            else if (cur_floc->y_unprojected < y_0)
+                cur_floc->y_unprojected = y_200;
 
             cur_floc++;
             flc_i_2++;

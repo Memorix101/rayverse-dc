@@ -121,7 +121,7 @@ void prepareNewMoskitoAttack(obj_t* mst_obj) {
     s16 unk_2;
     u32 unk_1;
     u8 curAct_tmp_1;
-    u8 nb_obj;
+    s16 nb_obj;
     s32 half_wid;
 
     unk_1 = scroll_start_x + scroll_end_x + SCREEN_WIDTH;

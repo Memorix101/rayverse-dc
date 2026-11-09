@@ -1062,6 +1062,7 @@ void Spider_Atter(obj_t* obj) {
 //574F4
 void NormalAtter(obj_t* obj) {
     set_main_and_sub_etat(obj, obj->init_main_etat, obj->init_sub_etat);
+    recale_position(obj);
 }
 
 //57530

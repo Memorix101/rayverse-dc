@@ -1,3 +1,6 @@
+
+#define SAVE_GAME_UNCOMPRESSED_SIZE 2682
+
 // sub_742E0
 void set_medaillion_saved_data(void) {
 	for (s32 i = 0; i < 24; ++i) {
@@ -31,6 +34,9 @@ s32 sav_read_byte(mem_t* mem, u8* checksum) {
 
 mem_t* sav_xor_stream(mem_t* source, u8* checksum_result) {
 	mem_t* dest = (mem_t*)calloc(1, sizeof(mem_t) + source->capacity);
+	if (!dest) {
+        return NULL;
+    }
 	dest->capacity = source->capacity;
 	u8 checksum;
 	mem_read(&checksum, source, 1);
@@ -75,8 +81,13 @@ mem_t* decompress_sav(mem_t* compressed) {
 	mem_read(&checksum, compressed, 1);
 	mem_read(&decompressed_size, compressed, 4);
 
-	ASSERT(decompressed_size > 0 && decompressed_size < 16*1024);
+	if (decompressed_size == 0 || decompressed_size >= 16*1024) {
+        return NULL;
+    }
 	mem_t* decompressed = (mem_t*)calloc(1, sizeof(mem_t) + decompressed_size);
+	if (!decompressed) {
+        return NULL;
+    }
 	decompressed->capacity = decompressed_size;
 
 	bool finished = false;
@@ -113,6 +124,11 @@ mem_t* decompress_sav(mem_t* compressed) {
 		}
 	}
 
+	if (decompressed->len != decompressed_size) {
+		free(decompressed);
+		return NULL;
+	}
+	// NOTE: we deliberately ignore the checksum to permit save editing.
 	decompressed->cursor = 0;
 	return decompressed;
 }
@@ -123,6 +139,9 @@ u8 sav_write_byte(mem_t* mem, u8 byte) {
 }
 
 mem_t* compress_sav(mem_t* raw) {
+	if (!raw) {
+        return NULL;
+    }
 	u8 compr_big_window[256 * 8];
 	for (s32 i = 0; i < 256; ++i) {
 		for (s32 j = 0; j < 8; ++j) {
@@ -132,8 +151,11 @@ mem_t* compress_sav(mem_t* raw) {
 	u8 compr_window[8] = {0};
 	u8 checksum = 0;
 
-	size_t capacity = 2 * raw->len; // conservative worst case assumption
+	size_t capacity = 2 * raw->len + 16; // conservative worst case assumption
 	mem_t* compressed = (mem_t*)calloc(1, sizeof(mem_t) + capacity);
+	if (!compressed) {
+        return NULL;
+    }
 	compressed->capacity = capacity;
 
 	compressed->cursor = 1; // checksum (1 byte) is written at the end
@@ -198,34 +220,23 @@ mem_t* compress_sav(mem_t* raw) {
 	return compressed;
 }
 
-#define NEED_SAV_ENCODE_DECODE_TEST
+//#define NEED_SAV_ENCODE_DECODE_TEST
 #ifdef NEED_SAV_ENCODE_DECODE_TEST
 bool test_sav_encode_decode(mem_t* encoded) {
-	bool success = true;
 	u8 checksum = 0;
 	mem_t* compressed = sav_xor_stream(encoded, &checksum);
 	mem_t* raw = decompress_sav(compressed);
 	mem_t* recompressed = compress_sav(raw);
-	u32 i;
-	for (i = 0; i < recompressed->len; ++i) {
-		u8 original_byte = compressed->data[i];
-		u8 new_byte = recompressed->data[i];
-		if (original_byte != new_byte) {
-			success = false;
-		}
-	}
-
 	mem_t* reencoded = sav_xor_stream(recompressed, &checksum);
-	for (i = 0; i < recompressed->len; ++i) {
-		u8 original_byte = encoded->data[i];
-		u8 new_byte = reencoded->data[i];
-		if (original_byte != new_byte) {
-			success = false;
-		}
-	}
-
-	encoded->cursor = 0;
+	bool success = compressed && recompressed && reencoded &&
+	               compressed->len == recompressed->len && encoded->len == reencoded->len &&
+	               memcmp(compressed->data, recompressed->data, compressed->len) == 0 &&
+	               memcmp(encoded->data, reencoded->data, encoded->len) == 0;
+	if (encoded) {
+        encoded->cursor = 0;
+    }
 	free(compressed);
+	free(raw);
 	free(recompressed);
 	free(reencoded);
 	return success;
@@ -276,6 +287,9 @@ void sav_set_ALL_WORLD(u8 which_save) {
 // sub_746D0
 // Partly based on https://github.com/RayCarrot/RayCarrot.Rayman/blob/3bf249b64da4254c03fa49a15bb9d5691ddfce66/RayCarrot.Rayman/Encoder/Rayman12PCSaveDataEncoder.cs
 void load_sav(u8 which_save) {
+	if (which_save < 1 || which_save > 3) {
+        return;
+    }
 	char filename[512];
 	snprintf(filename, 512, "RAYMAN%d.SAV", which_save);
 	mem_t* encoded = read_entire_file(filename, false);
@@ -288,6 +302,10 @@ void load_sav(u8 which_save) {
 		free(encoded);
 		mem_t* raw = decompress_sav(compressed);
 		free(compressed);
+		if (!raw || raw->len < SAVE_GAME_UNCOMPRESSED_SIZE) {
+			free(raw);
+			return;
+		}
 
 		mem_read(save_ray[which_save-1], raw, 4);
 		mem_read(&nb_continue, raw, 1);
@@ -549,14 +567,18 @@ void file_size(void) {
 }
 
 //74400
-void SaveGameOnDisk(u8 which_save) {
+bool SaveGameOnDisk(u8 which_save) {
+    // NOTE: return value true means failure.
     if (!(which_save >= 1 && which_save <= 3)) {
-        return; // out of bounds
+        return true; // out of bounds
     }
 
 
-    size_t capacity = 4*1024; // TODO: what is the exact uncompressed save file filesize?
+    size_t capacity = SAVE_GAME_UNCOMPRESSED_SIZE;
     mem_t* raw = (mem_t*)calloc(1, sizeof(mem_t) + capacity);
+    if (!raw) {
+        return true;
+    }
     raw->capacity = capacity;
 
     //set_medaillion_saved_data();
@@ -572,32 +594,54 @@ void SaveGameOnDisk(u8 which_save) {
     mem_write(save_zone, raw, 2592);
     mem_write(bonus_perfect, raw, 24);
     u16 map_location = dans_la_map_monde ? num_world_choice : world_index;
-    // Note: Game bug: saved_map_location is only 1 byte, but we are writing/reading 2 bytes,
+    // Note: Game bug: world_index is only 1 byte, but we are writing/reading 2 bytes,
     mem_write(&map_location, raw, 2);
     mem_write(&finBosslevel, raw, 2);
     raw->cursor = 0;
 
     mem_t* compressed = compress_sav(raw);
+    if (!compressed) {
+        free(raw);
+        return true;
+    }
 
     u8 checksum = 0;
     mem_t* encoded = sav_xor_stream(compressed, &checksum);
+    if (!encoded) {
+        free(raw);
+        free(compressed);
+        return true;
+    }
 
 
     char filename[512];
     snprintf(filename, 512, "RAYMAN%d.SAV", which_save);
-    // stub: writing out to a temporary file for encryption
-
     FILE* fp = fopen(filename, "wb");
-    fwrite(encoded->data, encoded->len, 1, fp);
-    fclose(fp);
+    bool has_error = fp == NULL;
+    if (fp) {
+        has_error = fwrite(encoded->data, 1, encoded->len, fp) != encoded->len;
+        // fclose can report a buffered write failure even after fwrite succeeds.
+        if (fclose(fp) != 0) {
+            has_error = true;
+        }
+    }
 
     free(raw);
     free(compressed);
     free(encoded);
+    if (has_error) {
+        char message[128];
+        snprintf(message, sizeof(message), "Could not save RAYMAN%d.SAV.", which_save);
+        message_box(message);
+    }
+    return has_error;
 }
 
 //746D0
 bool LoadGameOnDisk(u8 which_save) {
+    if (which_save < 1 || which_save > 3) {
+        return true;
+    }
     char save_filename[32];
     snprintf(save_filename, sizeof(save_filename), "RAYMAN%d.SAV", which_save);
     mem_t* encoded = read_entire_file(save_filename, false);
@@ -606,8 +650,9 @@ bool LoadGameOnDisk(u8 which_save) {
         u8 checksum = 0;
         mem_t* compressed = sav_xor_stream(encoded, &checksum);
         free(encoded);
+        // NOTE: checksum mismatches are intentionally ignored (make save-hacking easier)
         mem_t* raw = decompress_sav(compressed);
-        if (raw) {
+        if (raw && raw->len >= SAVE_GAME_UNCOMPRESSED_SIZE) {
             mem_read(save_ray[which_save-1], raw, 4);
             mem_read(&nb_continue, raw, 1);
             mem_read(wi_save_zone, raw, 24);
@@ -627,16 +672,16 @@ bool LoadGameOnDisk(u8 which_save) {
             xwldmapsave = 0;
             ywldmapsave = 0;
 
-            free(raw);
         } else {
             has_error = true;
         }
+        free(raw);
         free(compressed);
     } else {
         has_error = true;
     }
 
-    if (JeuCracker) {
+    if (!has_error && JeuCracker) {
         save_ray[which_save-1][0] = '\0';
     }
 
@@ -646,6 +691,9 @@ bool LoadGameOnDisk(u8 which_save) {
 
 //749C8
 bool LoadInfoGame(u8 which_save) {
+    if (which_save < 1 || which_save > 3) {
+        return true;
+    }
     char save_filename[32];
     snprintf(save_filename, sizeof(save_filename), "RAYMAN%d.SAV", which_save);
     mem_t* encoded = read_entire_file(save_filename, false);
@@ -655,7 +703,8 @@ bool LoadInfoGame(u8 which_save) {
         mem_t* compressed = sav_xor_stream(encoded, &checksum);
         free(encoded);
         mem_t* raw = decompress_sav(compressed);
-        if (raw) {
+        // Slot summaries must not advertise a truncated save as loadable.
+        if (raw && raw->len >= SAVE_GAME_UNCOMPRESSED_SIZE) {
             mem_read(save_ray[which_save-1], raw, 4);
             mem_read(&nb_continue, raw, 1);
             mem_read(wi_save_zone, raw, 24);
@@ -673,16 +722,16 @@ bool LoadInfoGame(u8 which_save) {
             info->cages = cages;
             info->lives = status_bar.lives;
             info->tings = status_bar.num_wiz;
-            free(raw);
         } else {
             has_error = true;
         }
+        free(raw);
         free(compressed);
     } else {
         has_error = true;
     }
 
-    if (JeuCracker) {
+    if (!has_error && JeuCracker) {
         save_ray[which_save-1][0] = '\0';
     }
 

@@ -568,8 +568,8 @@ static void display_flocon_band(s16 band, s16 depth, weather_draw_func_t* draw_f
 
     for (s16 flocon_index = first; flocon_index < end; ++flocon_index) {
         flocon_t* flocon = &flocon_tab[flocon_index];
-        s32 x = origin_x + ((flocon->field_0 * projection) >> 8);
-        s32 y = origin_y + ((flocon->field_2 * projection) >> 8);
+        s32 x = origin_x + ((flocon->x_unprojected * projection) >> 8);
+        s32 y = origin_y + ((flocon->y_unprojected * projection) >> 8);
         draw_func(x, y, draw_buffer);
     }
 }

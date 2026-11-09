@@ -111,7 +111,18 @@ s16 selection_save_option_prg(u32 a1) {
             SYNCHRO_LOOP(saisie_nom_prg);
         }
         if (!MENU_RETURN) {
-            SaveGameOnDisk(fichier_selectionne);
+            if (SaveGameOnDisk(fichier_selectionne)) {
+                // Stay in the slot menu and restore its on-disk summary rather
+                // than presenting the failed create/copy as a completed save.
+                if (LoadInfoGame(fichier_selectionne)) {
+                    save_ray[fichier_selectionne - 1][0] = '\0';
+                    memset(&LoadInfoRay[fichier_selectionne - 1], 0, sizeof(LoadInfoRay[0]));
+                }
+                sortie_save = 0;
+                nouvelle_partie = 0;
+                new_world = 0;
+                realisation_effectuee = 1;
+            }
         }
     }
     if (realisation_effectuee) {

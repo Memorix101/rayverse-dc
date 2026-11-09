@@ -48,7 +48,7 @@ void allocateNote2(obj_t* note_obj, s16 a2) {
     /* 50D7C 8017557C -O2 -msoft-float */
     obj_t* cur_obj;
     s16 i;
-    u8 nb_objs;
+    s16 nb_objs;
     u8 offs_half;
     u16 offs_x;
 
@@ -56,7 +56,7 @@ void allocateNote2(obj_t* note_obj, s16 a2) {
         cur_obj = level.objects;
         i = 0;
         nb_objs = level.nb_objects;
-        if (nb_objs != 0) {
+        if (nb_objs > 0) {
             do {
                 if (cur_obj->type == TYPE_NOTE2 && !cur_obj->is_active) {
                     cur_obj->flags.flip_x = 0;
@@ -255,18 +255,19 @@ void Cree_Eclat_Note(obj_t* bnote, obj_t* note1, s16 index) {
 void DO_EXPLOSE_NOTE1(obj_t* obj) {
     obj_t *cur_obj;
     s16 i;
-    u8 nb_objs_1;
-    u8 nb_objs_2;
+    s16 nb_objs_1;
+    s16 nb_objs_2;
 
     cur_obj = level.objects;
     i = 0;
     nb_objs_1 = level.nb_objects;
-    if (nb_objs_1 != 0)
+    if (nb_objs_1 > 0)
     {
         nb_objs_2 = nb_objs_1;
         do
         {
-            if (cur_obj->type == TYPE_BNOTE && !cur_obj->is_active)
+            // PC assumes eight consecutive fragment slots after this match.
+            if (cur_obj->type == TYPE_BNOTE && !cur_obj->is_active && nb_objs_2 - i >= 8)
             {
                 PlaySnd(244, obj->id);
                 allocateExplosion(obj);
@@ -293,13 +294,13 @@ void BonneNote(obj_t* orig_obj) {
     /* 514F4 80175CF4 -O2 -msoft-float */
     obj_t* cur_obj;
     s16 i;
-    u8 nb_objs;
+    s16 nb_objs;
     s16 speed_x;
 
     cur_obj = level.objects;
     i = 0;
     nb_objs = level.nb_objects;
-    if (nb_objs != 0) {
+    if (nb_objs > 0) {
         do {
             if (cur_obj->type == TYPE_BONNE_NOTE && !cur_obj->is_active) {
                 if (orig_obj->speed_x == 0) {
@@ -389,8 +390,8 @@ void allocateNote(obj_t* obj) {
     /* 51828 80176028 -O2 -msoft-float */
     obj_t* note_obj;
     s16 i;
-    u8 nb_objs_1;
-    u8 nb_objs_2;
+    s16 nb_objs_1;
+    s16 nb_objs_2;
 
     if (NextNote > 6) {
         NextNote = 6; // added in PC version (maybe moved from SAXO_TIRE())
@@ -399,7 +400,7 @@ void allocateNote(obj_t* obj) {
     note_obj = level.objects;
     i = 0;
     nb_objs_1 = level.nb_objects;
-    if (nb_objs_1 != 0)
+    if (nb_objs_1 > 0)
     {
         nb_objs_2 = nb_objs_1;
         do {

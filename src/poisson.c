@@ -130,7 +130,7 @@ void DO_PYRANHA(obj_t* in_obj) {
     s32 in_y;
     obj_t* cur_obj;
     s16 i;
-    u8 nb_obj;
+    s16 nb_obj;
 
     DO_ONE_CMD(in_obj);
     can_free = false;
