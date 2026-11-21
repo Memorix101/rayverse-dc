@@ -710,7 +710,7 @@ void PlaySnd(s16 snd, s16 obj_id) {
                     tone = hard_sound_table[245].tone;
                     note = hard_sound_table[245].note;
                     break;
-                    // It seems these are PS1 only:
+#if PS1
                     /*case 55:
                         prog = -1;
                         if ((s16) PS1_SongIsPlaying(0xc) == 0)
@@ -731,6 +731,14 @@ void PlaySnd(s16 snd, s16 obj_id) {
                             D_801CEFCE = obj_id;
                         }
                         break;*/
+#else
+                case 55:
+                case 57:
+                case 103:
+                    // These IDs control sequences on PS1. DOS selects no sample program.
+                    prog = -1;
+                    break;
+#endif
                 default:
                     prog = hard_sound_table[snd].prog;
                     tone = hard_sound_table[snd].tone;

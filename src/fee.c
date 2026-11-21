@@ -35,7 +35,7 @@ void allocate_poing_or_fee(void) {
         add_alwobj(obj);
         obj->flags.flip_x = 1;
         obj->speed_x = 8;
-        obj->speed_y = 8;
+        obj->speed_y = 0;
         obj->anim_frame = 0;
         png_or_fee_id = obj->id;
     }
