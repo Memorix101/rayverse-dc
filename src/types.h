@@ -650,27 +650,27 @@ typedef struct bnk_header_t {
 } bnk_header_t;
 
 typedef struct bande_t {
-    s16 length;
-    s16 offset;
-    s16 field_4;
-    s16 field_6;
-    u8 field_8;
-    u8 field_9;
+    s16 length; // Band thickness in pixels. Zero selects foreground sprites.
+    s16 offset; // Starting row or column in the background.
+    s16 scroll_mode; // 0: camera, 1/2: drift forward/backward, 4/5: camera plus drift.
+    s16 scroll_offset; // Pixel offset along the scroll axis.
+    u8 camera_divisor;
+    u8 drift_step_16; // Sixteenths of a pixel per update.
     //u8 field_A_align;
     //u8 field_B_align;
     u8* source_buffer_pos;
     u8* draw_buffer_pos;
-    s16 field_14;
+    s16 drift_phase_16; // Wrapped drift position in sixteenths of a pixel.
     //s16 field_16_align;
 } bande_t;
 
 typedef struct def_bande_t {
     s16 length;
-    u8 field_2;
+    u8 camera_divisor;
     //u8 field_3_align;
-    u8 field_4;
+    u8 drift_step_16;
     //u8 field_5_align;
-    u8 field_6;
+    u8 scroll_mode;
     //u8 field_7_align;
 } def_bande_t;
 

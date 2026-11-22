@@ -7,6 +7,10 @@
 // Fix boss health bar rendering bug with Mr Stone and Mr Skops (yellow is visible behind transparent part of the boss portrait)
 #define FIX_BOSS_HEALTH_BAR_DRAWING_BUG
 
+// Combine camera parallax and automatic drift before rounding to a pixel (this prevents background jitter).
+// Comment out to use the original DOS rounding for scrolling background bands.
+#define FIX_BACKGROUND_SCROLL_JITTER
+
 // Older graphics cards might only work if the texture size is a power of two.
 // This could be relevant if you want to get Rayverse to work on Win9x on period-correct hardware.
 // If set, will use power-of-two sized textures (only applies to Windows in OpenGL 1.1/non-ImGui enabled mode)
