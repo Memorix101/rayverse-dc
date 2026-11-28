@@ -199,6 +199,7 @@ void prepareNewMoskitoAttack(obj_t* mst_obj) {
                         if (cur_obj->type == TYPE_MST_COPAIN) {
                             mst_obj->sprites = cur_obj->sprites;
                             mst_obj->animations = cur_obj->animations;
+                            mst_obj->anim_count = cur_obj->anim_count; //added
                             mst_obj->img_buffer = cur_obj->img_buffer;
                             mst_obj->eta = cur_obj->eta;
                             mst_obj->main_etat = cur_obj->main_etat;

@@ -1542,7 +1542,7 @@ void build_active_table(void) {
     for (s32 i = level_obj.nb_objects - 1; i >= 0; --i) {
         obj_t* obj = &level.objects[level_obj.obj_ids[i]];
         if (obj->field_1C == 0) {
-            if ((Abs(obj->x - screen_center_x) < 660 && Abs(obj->y - screen_center_y) < 600) || (flags[obj->type] & flags2_0x10_do_not_check_ray_collision)) {
+            if ((Abs(obj->x - screen_center_x) < 660 && Abs(obj->y - screen_center_y) < 600) || (flags[obj->type] & flags0_0x10_keep_active)) {
                 SET_ACTIVE_FLAG(obj->x - xmap + 8, obj->y - ymap, obj);
             } else {
                 obj->is_active = 0;
@@ -2916,6 +2916,7 @@ void RAY_DEMIRAY(void) {
         rms = ray;
         ray = level.objects[reduced_rayman_id];
         ray.animations = rms.animations;
+        ray.anim_count = rms.anim_count; //added
         PlaySnd(206, -1);
     } else {
         raytmp = rms;
@@ -2971,6 +2972,7 @@ void Ray_RayEcrase(void) {
         ray = level.objects[reduced_rayman_id];
         ray.sprites = rms.sprites;
         ray.animations = rms.animations;
+        ray.anim_count = rms.anim_count; //added
         ray.img_buffer = rms.img_buffer;
 
         SauveRayEvts = RayEvts;

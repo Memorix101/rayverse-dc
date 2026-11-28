@@ -45,6 +45,7 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
         for (s32 des_index = nb_fix_des; des_index < nb_des + nb_fix_des; ++des_index) {
 
             obj_t* cur_wldobj = wldobj + des_index;
+            cur_wldobj->animations = NULL; // always clear to prevent possible leftover garbage data (a skipped or animation-less group has no table).
 
             u8 sprite_is_always_used; // bg clearing flag?
             mem_read(&sprite_is_always_used, mem, 1);
@@ -87,6 +88,8 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
                             ASSERT(sizeof(anim_frame_t) == 4);
                             anim->frames = (anim_frame_t*) block_malloc(mem_world, anim->frames_count * sizeof(anim_frame_t));
                             mem_read(anim->frames, mem, anim->frames_count * sizeof(anim_frame_t));
+                        } else {
+                            anim->frames = NULL; // clear to prevent possible leftover garbage data
                         }
 
                     }
@@ -99,7 +102,6 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
                 mem->cursor += cur_wldobj->nb_sprites * sizeof(sprite_t);
                 mem_read(&cur_wldobj->anim_count, mem, 1);
                 if (cur_wldobj->anim_count != 0) {
-                    cur_wldobj->animations = NULL;
                     for (s32 anim_index = 0; anim_index < cur_wldobj->anim_count; ++anim_index) {
                         u16 layers_per_frame = 0;
                         mem_read(&layers_per_frame, mem, 2);
@@ -414,7 +416,8 @@ void load_level(mem_t* mem_level, s32 world_id, const char* filename) {
             mem_read(&obj->config, mem, 1);
             mem_read(&obj->display_prio, mem, 1);
             mem_read(&obj->timer, mem, 1);
-            mem_read(&obj->anim_count, mem, 1);
+            u8 anim_count_value;
+            mem_read(&anim_count_value, mem, 1); // Instead of relying on obj->anim_count, use the resolved animation table's count below.
 
             // The exact bit field layout isn't guaranteed by the C standard (make extra effort to deserialize properly).
             u8 flags_lo;
@@ -438,6 +441,7 @@ void load_level(mem_t* mem_level, s32 world_id, const char* filename) {
             // correct pointers
             obj->sprites = wldobj[sprites_value].sprites;
             obj->animations = wldobj[animations_value].animations;
+            obj->anim_count = wldobj[animations_value].anim_count;
             obj->img_buffer = wldobj[img_buffer_value].img_buffer;
             obj->eta = loaded_eta[eta_value];
         }
@@ -499,7 +503,11 @@ void load_big_ray(mem_t* buffer) {
         sprite_group->sprites = (sprite_t*)sprite_buffer;
 
         fread(&sprite_group->anim_count, 1, 1, fp);
-        sprite_group->animations = (anim_t*)block_malloc(buffer, sprite_group->anim_count * sizeof(anim_t));
+        if (sprite_group->anim_count != 0) {
+            sprite_group->animations = (anim_t*)block_malloc(buffer, sprite_group->anim_count * sizeof(anim_t));
+        } else {
+            sprite_group->animations = NULL;
+        }
         for (s32 i = 0; i < sprite_group->anim_count; ++i) {
             anim_t* anim_desc = sprite_group->animations + i;
             fread(&anim_desc->layers_per_frame, 2, 1, fp);
@@ -514,6 +522,8 @@ void load_big_ray(mem_t* buffer) {
             if (field_4 != -1) {
                 anim_desc->frames = (anim_frame_t*) block_malloc(buffer, anim_desc->frames_count * 4);
                 fread(anim_desc->frames, 4, anim_desc->frames_count, fp);
+            } else {
+                anim_desc->frames = NULL;
             }
         }
         fread(&nb_loaded_eta, 1, 1, fp);
@@ -638,8 +648,12 @@ void LOAD_ALL_FIX(void) {
                         ASSERT(sizeof(anim_frame_t) == 4);
                         anim_desc->frames = (anim_frame_t*) block_malloc(main_mem_fix, anim_desc->frames_count * sizeof(anim_frame_t));
                         mem_read(anim_desc->frames, mem, anim_desc->frames_count * sizeof(anim_frame_t));
+                    } else {
+                        anim_desc->frames = NULL;
                     }
                 }
+            } else {
+                obj->animations = NULL;
             }
         }
         mem_read(&RaymanExeCheckSum3, mem, 4);

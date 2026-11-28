@@ -1181,6 +1181,20 @@ void display_mini_map(void) {
     }
 }
 
+static void get_debug_link_anchor(const obj_t* obj, s32* x, s32* y) {
+    *x = obj->x;
+    *y = obj->y;
+    // At level load some objects, including Dark Rayman, have no animation yet.
+    if (obj->animations && obj->anim_index < obj->anim_count) {
+        const anim_t* anim = &obj->animations[obj->anim_index];
+        if (anim->frames && obj->anim_frame < anim->frames_count) {
+            const anim_frame_t* frame = &anim->frames[obj->anim_frame];
+            *x += frame->x + (frame->width >> 1);
+            *y += frame->y + (frame->height >> 1);
+        }
+    }
+}
+
 // Re-implemented from Rayman Designer
 void calculate_link_positions(mem_t* mem) {
     debug_obj_links_x_pos = (s16*)block_malloc(mem, level.nb_objects * sizeof(s16));
@@ -1193,14 +1207,10 @@ void calculate_link_positions(mem_t* mem) {
     for (s16 obj_id = 0; obj_id < level.nb_objects; obj_id++) {
         obj_t* obj = &level.objects[obj_id];
 
-        // TODO: animations might be NULL, causing a crash - should we then calculate x/y in another way?
-        if (!obj->animations) {
-            continue;
-        }
-
-        anim_frame_t* frame = obj->animations[obj->anim_index].frames + obj->anim_frame;
-        s16 link_x = ((frame->width >> 1) + frame->x + obj->x) >> 6;
-        s16 link_y = ((frame->height >> 1) + frame->y + obj->y) >> 6;
+        s32 x, y;
+        get_debug_link_anchor(obj, &x, &y);
+        s16 link_x = x >> 6;
+        s16 link_y = y >> 6;
         if (link_x >= max_x) {
             link_x = max_x - 1;
         }
@@ -1230,14 +1240,10 @@ bool get_link_line(s16 obj_id, s16* out_x1, s16* out_y1, s16* out_x2, s16* out_y
     bool is_on_screen;
 
     obj_t* obj = &level.objects[obj_id];
-    // TODO: animations might be NULL, causing a crash; check that this workaround is right?
-    if (!obj->animations) {
-        return false;
-    }
-    anim_frame_t* frame = obj->animations[obj->anim_index].frames + obj->anim_frame;
-
-    *out_x1 = (obj->x - xmap) + 8 + frame->x + (frame->width >> 1);
-    *out_y1 = (obj->y - ymap) + frame->y + (frame->height >> 1);
+    s32 x, y;
+    get_debug_link_anchor(obj, &x, &y);
+    *out_x1 = x - xmap + 8;
+    *out_y1 = y - ymap;
     
     *out_x2 = debug_obj_links_x_pos[obj_id] * 64 + 40 - xmap;
     *out_y2 = debug_obj_links_y_pos[obj_id] * 64 + 32 - ymap;

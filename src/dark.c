@@ -375,8 +375,8 @@ void DO_DARK_SORT_COMMAND(obj_t* ds_obj) {
                 br_obj->hit_points = 0xFE;
                 br_obj->flags.flip_x = 0;
                 set_main_and_sub_etat(br_obj, 0, 0);
-                br_obj->x = ray.x; //0;
-                br_obj->y = ray.y; //0;
+                br_obj->x = 0;
+                br_obj->y = 0;
                 br_obj->init_x = ray.x;
                 br_obj->init_y = ray.y;
                 br_obj->display_prio = 0;

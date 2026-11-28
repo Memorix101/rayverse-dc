@@ -875,6 +875,7 @@ void INIT_OBJECTS(u8 a1) {
                 obj->flags.alive = 0;
                 obj->init_flag = 7;
                 obj->animations = ray.animations;
+                obj->anim_count = ray.anim_count; //added
                 black_ray_obj_id = i;
             } break;
             case TYPE_205_BLACK_FIST: {
