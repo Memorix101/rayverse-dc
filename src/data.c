@@ -1805,13 +1805,13 @@ extern u8 map_cd_tracks[128] INIT(= {
 });
 
 //94FBC
-extern s32 timeCd[132] INIT(= {
+extern s32 timeCd[133] INIT(= {
         0, 215, 215, 80, 215, 215, 74, 215, 80, 215, 215, 215, 215, 215, 215, 215, 74, 80, 68, 68, 68, 68,
         68, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 80, 238, 238, 238, 84, 84, 68, 68, 0, 0, 0,
         0, 109, 109, 109, 109, 109, 109, 109, 109, 109, 82, 80, 68, 68, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 145, 145, 145, 118, 145, 145, 145, 145, 145, 145, 118, 68, 68, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 142, 142, 142, 142, 142, 142, 142, 142, 142, 81, 81, 68, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 132, 132, 132, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 132, 132, 132, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 });
 
 extern u8 let_shadow INIT(= 0); //951D0
@@ -2001,7 +2001,7 @@ extern u8 DemoRecord[1500] INIT(= {
 extern s16 DemoRecordSize[6] INIT(= {154, 192, 200, 172, 200, 120}); //95E04
 extern s16 DemoRecordWorld[6] INIT(= {2, 3, 4, 5, 1, 5}); //95E10
 extern s16 DemoRecordMap[6] INIT(= {7, 7, 1, 4, 9, 10}); //95E1C
-extern u8* DisplayBufferNormal INIT(= NULL); //95E28 // initialized to 0xA0000 (= VGA )video memory)
+extern u8* DisplayBufferNormal INIT(= NULL); //95E28 // initialized to 0xA0000 (= VGA video memory)
 extern u8 ModeVideoActuel INIT(= MODE_TEXT); //95E2C
 extern u8 GameModeVideo INIT(= MODE_TEXT); //95E2D
 extern s32 JumAmpDefMul INIT(= 0); //95E30
@@ -3155,12 +3155,12 @@ extern rgb_palette_t* rvb_special; //CD83C
 extern u32 TailleMainMemLevel; //CD844
 extern u32 TailleMainMemSprite; //CD848
 extern mem_t* main_mem_level; //CD84C
-extern s32 cdTimeStart; //CD858
+extern u32 cdTimeStart; //CD858 (BIOS ticks)
 extern s32 cdTime; //CD85C
 extern mem_t* main_mem_sprite; //CD860
 
 extern u32 TailleMainMemTmp; //CD86C
-extern s32 cdTimeEnd; //CD870
+extern u32 cdTimeEnd; //CD870 (BIOS ticks)
 extern mem_t* main_mem_fix; //CD874
 
 extern mem_t* main_mem_world; //CD880

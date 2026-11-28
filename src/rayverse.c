@@ -39,6 +39,7 @@
 #include "blocs.c"
 #include "breakout.c"
 #include "cage.c"
+#include "cdrom.c"
 #include "clown.c"
 #include "collision.c"
 #include "compress.c"

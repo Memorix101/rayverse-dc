@@ -38,13 +38,16 @@ static ogg_t open_music_vorbis(const char* basename, bool looping) {
             result.sample_count = stb_vorbis_stream_length_in_samples(decoder);
             result.sample_rate = stb_vorbis_get_info(decoder).sample_rate;
             result.looping = looping;
+            if (!result.sample_count || !result.sample_rate) {
+                stop_ogg(&result);
+            }
         }
     }
     return result;
 }
 
 ogg_t open_cd_vorbis(s32 track_number, bool looping) {
-    if (track_number >= 2 && track_number <= 20) {
+    if (track_number >= 2 && track_number <= 21) {
         char basename[32];
         snprintf(basename, sizeof(basename), "rayman%02d.ogg", track_number);
         return open_music_vorbis(basename, looping);
@@ -64,11 +67,17 @@ void stop_ogg(ogg_t* ogg) {
 	}
 }
 
-void play_cd_track(s32 track_number, bool looping) {
+// 2A654 issues PLAY AUDIO for the track's TOC start and frame count.
+static bool start_cd_track(s32 track_number, bool looping) {
 	stop_ogg(&ogg_cd_track);
 	ogg_cd_track = open_cd_vorbis(track_number, looping);
-	is_ogg_playing = true;
-	MusicCdActive = true;
+	is_ogg_playing = ogg_cd_track.decoder != NULL;
+	return is_ogg_playing;
+}
+
+bool play_cd_track(s32 track_number, bool looping) {
+    CdromStopSelectedDrive();
+    return start_cd_track(track_number, looping);
 }
 
 void play_movie_music(const char* movie_filename, s32 cd_track) {
@@ -86,7 +95,6 @@ void play_movie_music(const char* movie_filename, s32 cd_track) {
             stop_ogg(&ogg_cd_track);
             ogg_cd_track = movie_track;
             is_ogg_playing = true;
-            MusicCdActive = true;
             return;
         }
     }
@@ -165,22 +173,25 @@ void play_ogg(game_sound_buffer_t* sound_buffer, ogg_t* ogg) {
         play_ogg_resampled(sound_buffer, ogg);
         return;
     }
-	s32 samples_requested = sound_buffer->sample_count;
-	s32 samples_filled = stb_vorbis_get_samples_short_interleaved(ogg->decoder, 2, sound_buffer->samples, samples_requested * 2);
-	if (samples_filled < samples_requested) {
-		s32 bytes_per_sample = sizeof(short) * 2;
-		s32 bytes_filled = samples_filled * bytes_per_sample;
-		s32 remaining_bytes = (samples_requested - samples_filled) * bytes_per_sample;
-		// bytes_filled is a byte offset, not an s16 sample index.
-		memset((u8*)sound_buffer->samples + bytes_filled, 0, remaining_bytes);
-		if (samples_filled == 0) {
-            stb_vorbis_seek_start(ogg->decoder); // loop track (rewind to start)
-            SetCompteurTrameAudio();
-            if (!ogg->looping) {
-                is_ogg_playing = false;
-            }
-		}
-	}
+    s32 filled = 0;
+    bool rewound = false;
+    while (filled < sound_buffer->sample_count) {
+        s32 remaining = sound_buffer->sample_count - filled;
+        s32 frames = stb_vorbis_get_samples_short_interleaved(ogg->decoder, 2,
+                sound_buffer->samples + 2 * filled, 2 * remaining);
+        filled += frames;
+        if (frames == remaining) {
+            break;
+        }
+        SetCompteurTrameAudio();
+        if (!ogg->looping || (rewound && frames == 0) || !stb_vorbis_seek_start(ogg->decoder)) {
+            is_ogg_playing = false;
+            memset(sound_buffer->samples + 2 * filled, 0,
+                   (sound_buffer->sample_count - filled) * 2 * sizeof(s16));
+            break;
+        }
+        rewound = true;
+    }
 }
 
 float t_pitch_sine;
@@ -243,16 +254,6 @@ static s32 get_digi_sample(snd_t* voice, s32 frame_index, s32 channel_index) {
     return voice->is_signed ? (s32)(s8)sample[0] * 256 : ((s32)sample[0] - 128) * 256;
 }
 
-void lock_audio(void) {
-    print_once("Not implemented: lock_audio");
-    //stub // TODO: prevent reading after sound banks have been freed (need to acquire a lock!)
-}
-
-void unlock_audio(void) {
-    print_once("Not implemented: unlock_audio");
-    //stub // TODO: prevent reading after sound banks have been freed (need to acquire a lock!)
-}
-
 void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
     // Start with silence (zero everything)
     s32 bytes_per_sample = sizeof(short) * 2;
@@ -265,9 +266,7 @@ void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
 		}
 	}
 
-    // Play digi sounds
-    lock_audio();
-
+    // DirectSound and queued SDL audio both pull this mix on the game thread.
     // We need to resample the sound's sample rate (which may also vary depending on pitch shifting) to the output rate.
     const float output_sample_rate = 44100.0f;
     for (s32 i = 0; i < COUNT(digi_voices); ++i) {
@@ -339,7 +338,6 @@ void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
             voice->position += step;
         }
     }
-    unlock_audio();
 }
 
 //71C00
@@ -1074,43 +1072,56 @@ void PlayTchatchVignette(s32 snd) {
 
 //73204
 void TestCdLoop(void) {
-    if (cdTime != 0) {
-        if (cdTime != -1) {
-            //dos_get_time_of_day();
-            cdTime = 10 * (cdTimeEnd = cdTimeStart) / 182;
-            s32 duration = timeCd[22 * (num_world - 1) + num_level];
-            cdTime += 2;
-            if (cdTime >= duration) {
-                if (flagCDPlay != 0) {
-                    if (flagCDPlay >= 4) {
-                        //dos_get_time_of_day();
-                        flagCDPlay = 0;
-                        cdTime = 0;
-                        phaseCd = !phaseCd;
-                        //sub_2A654(map_cd_tracks[22 * (num_world - 1) + num_level -1 ]); // cd loop?
-                    } else {
-                        ++flagCDPlay;
-                    }
-                } else {
-                    ++flagCDPlay;
-                    //sub_2A6C4();
-                }
-            }
+    if (!MusicCdActive || cdTime == -1 || (!USE_DOS_CD_LOOP_TIMING && cdTime != 0)) {
+        return;
+    }
+    s32 index = 22 * (num_world - 1) + num_level - 1;
+    if (num_world < 1 || num_level < 1 || num_level > 22 || (u32)index >= COUNT(map_cd_tracks)) {
+        stop_cd();
+        cdTime = -1;
+        return;
+    }
+    u8 track = map_cd_tracks[index];
+    if (cdTime == 0) {
+        if (USE_DOS_CD_LOOP_TIMING) {
+            cdTimeStart = read_cd_clock_ticks();
         }
-    } else {
-        play_cd_track(map_cd_tracks[22 * (num_world - 1) + num_level -1 ], true);
         phaseCd = 0;
-        cdTime = 1;
+        cdTime = play_cd_track(track, !USE_DOS_CD_LOOP_TIMING) ? 1 : -1;
+        return;
+    }
+
+    // timeCd has a leading zero. DOS compares elapsed seconds plus two
+    // against the level duration, independently of the drive's playing status.
+    cdTimeEnd = read_cd_clock_ticks();
+    cdTime = (cdTimeEnd - cdTimeStart) * 10u / 182u + 2;
+    if (cdTime < timeCd[index + 1]) {
+        return;
+    }
+    if (flagCDPlay == 0) {
+        ++flagCDPlay;
+        CdromStopSelectedDrive();
+    } else if (flagCDPlay < 4) {
+        ++flagCDPlay;
+    } else {
+        cdTimeStart = read_cd_clock_ticks();
+        cdTime = start_cd_track(track, false) ? 1 : -1;
+        flagCDPlay = 0;
+        phaseCd = !phaseCd;
     }
 }
 
 //73384
 void InitMusic(void) {
-    MusicCdActive = 1;
-    print_once("Not implemented: InitMusic"); //stub
+    // The port opens each OGG on demand. DOS probes and locks the CD drive here.
+    stop_cd();
+    stop_ogg(&ogg_cd_track);
+    MusicCdActive = OptionMusicCdActive;
 }
 
 //733BC
 void DoneMusic(void) {
-    print_once("Not implemented: DoneMusic"); //stub
+    stop_cd();
+    stop_ogg(&ogg_cd_track);
+    MusicCdActive = false;
 }

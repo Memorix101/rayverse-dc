@@ -455,7 +455,7 @@ void PC_keyboard_interrupt_handler(u8 scancode) {
     if (v3) {
         Touche_Enfoncee[scancode & 0x7F] = (scancode & 0x80) ^ 0x80;
     }
-    print_once_dos("Not implemented: PC_keyboard_interrupt_handler"); //stub
+    // The host keyboard driver acknowledges the hardware interrupt.
 }
 
 //4270C
@@ -472,16 +472,26 @@ void RESET_ALL_TOUCHE(void) {
 
 //42734
 void Init_Clavier(void) {
-    print_once("Not implemented: Init_Clavier"); //stub
+    RESET_ALL_TOUCHE();
+    // DOS also installs INT 9. The native event loop already delivers scancodes.
 }
 
 //42774
 void Reset_Clavier(void) {
-    print_once("Not implemented: Reset_Clavier"); //stub
+    // DOS restores the saved INT 9 vector. Native keyboard input has no vector to restore.
 }
 
 //42790
 bool JoystickPresent(void) {
-    print_once("Not implemented: JoystickPresent");
-    return false; //stub
+    // Currently we expose keyboard input only. Mirror the PC no-gameport result, including when a DOS CFG selected pad polling.
+    // TODO: add controller support (using SDL / XInput on Windows?)
+    Main_Control = 0;
+    Mode_Pad = 0;
+    something_with_cfg_25_default_00_joy = 0;
+    Read_Input_Func = NULL;
+    joyx0 = joyy0 = 0;
+    joy_buttonA1 = joy_buttonA2 = joy_buttonB1 = joy_buttonB2 = 0;
+    bux00 = bux01 = bux10 = bux11 = 0;
+    joy_left_threshold = joy_right_threshold = joy_up_threshold = joy_down_threshold = 0;
+    return false;
 }

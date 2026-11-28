@@ -621,15 +621,16 @@ s32 playVideoLoop(const char* path, const char* filename, s32 a2) {
 //3B4D0
 void SWAP_BUFFERS(void) {
     if (ModeVideoActuel == MODE_X) {
-        print_once("Not implemented: SWAP_BUFFERS"); //stub
+        print_once("Not implemented: SWAP_BUFFERS (Mode X)");
     } else {
         draw_buffer = DrawBufferNormal;
         display_buffer = DisplayBufferNormal;
-        if (Mode_Pad == 1 && Main_Control) {
-            Swap_And_Test_Joystick(display_buffer, DrawBufferNormal, 320, 200);
+        if (display_buffer && Mode_Pad == 1 && Main_Control && Swap_And_Test_Joystick) {
+            Swap_And_Test_Joystick(draw_buffer, display_buffer, SCREEN_WIDTH, SCREEN_HEIGHT);
+        } else {
+            DisplayBufferModeNormal(draw_buffer, display_buffer);
         }
     }
-    print_once("Not implemented: SWAP_BUFFERS"); //stub
 }
 
 //3B580

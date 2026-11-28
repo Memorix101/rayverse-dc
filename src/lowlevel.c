@@ -5,6 +5,23 @@
 
 // functions omitted up to 145F1 (including various draw functions for X mode)
 
+//12748
+u32 read_cd_clock_ticks(void) {
+    // The DOS INT 1Ah clock advances once per 65536 PIT cycles. Use the host
+    // monotonic clock so a track spanning midnight still has a valid elapsed time.
+#ifdef _WIN32
+    const double frequency = (double)performance_counter_frequency;
+#else
+    const double frequency = 1e9; // get_clock() returns nanoseconds.
+#endif
+    return (u32)(u64)((double)get_clock() / frequency * (1193182.0 / 65536.0));
+}
+
+//1275C
+void CopyFourModeXPlanes(void) {
+    print_once("Not implemented: CopyFourModeXPlanes");
+}
+
 //12783
 void display_emptypicture(void) {
     print_once("Not implemented: display_emptypicture"); //stub
@@ -102,7 +119,7 @@ void draw_sprite_deform(const u8* image_data, vec2b_t size,
 
 //14AB7
 void DisplayBufferModeNormal(u8* source, u8* dest) {
-    print_once("Not implemented: DisplayBufferModeNormal");
+    Swap_To_Screen(source, dest, SCREEN_WIDTH, SCREEN_HEIGHT);
 }
 
 //14AC1
@@ -226,12 +243,34 @@ void N_CLRSCR(u8* buffer) {
 
 //14C9C
 void Swap_To_Screen(u8* draw_buf, u8* display_buf, s32 width, s32 height) {
-    print_once("Not implemented: Swap_To_Screen"); //stub
+    // DOS copies whole dwords between rows of two 320-pixel surfaces.
+    // The port normally presents draw_buf directly and has no VGA destination.
+    if (!display_buf || !draw_buf || draw_buf == display_buf || width < 4 || height <= 0) {
+        return;
+    }
+    s32 row_bytes = MIN(width, SCREEN_WIDTH) & ~3;
+    for (s32 y = 0; y < MIN(height, SCREEN_HEIGHT); ++y) {
+        memcpy(display_buf + y * SCREEN_WIDTH, draw_buf + y * SCREEN_WIDTH, row_bytes);
+    }
 }
 
 //14CC7
-void clear_borders_Normal(u8* buffer, s32 height, s32 width) {
-    print_once("Not implemented: clear_borders_Normal"); //stub
+void clear_borders_Normal(u8* buffer, s32 left, s32 top, s32 right, s32 bottom) {
+    // DOS clears four pixels immediately outside each side, two rows at a time.
+    // Full-width viewports have no border storage in the port's packed framebuffer.
+    s32 left_start = MAX(0, left - 4);
+    s32 left_end = MIN(left, SCREEN_WIDTH);
+    s32 right_start = MAX(0, right);
+    s32 right_end = MIN(right + 4, SCREEN_WIDTH);
+    if (right <= left || bottom <= top || (left_end <= left_start && right_end <= right_start)) {
+        return;
+    }
+    s32 end_y = MIN(SCREEN_HEIGHT, bottom - ((bottom - top) & 1));
+    for (s32 y = MAX(0, top); y < end_y; ++y) {
+        u8* row = buffer + y * SCREEN_WIDTH;
+        if (left_start < left_end) memset(row + left_start, 0, left_end - left_start);
+        if (right_start < right_end) memset(row + right_start, 0, right_end - right_start);
+    }
 }
 
 //14CFA

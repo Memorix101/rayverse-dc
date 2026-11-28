@@ -2780,30 +2780,34 @@ void FIN_PC(void) {
 }
 
 //71940
-void updateLogo(s32 fade_duration, s32 a2, s32 a3) {
+void updateLogo(s32 ticks_per_group, s16 intro_groups, s16 skippable_groups) {
+    InitModeNormalWithFrequency(VGA_FREQ);
+    SWAP_BUFFERS();
     start_fade_in(2);
-    WaitNSynchro(5);
-    memcpy(DrawBufferNormal, PLAN2BIT, 320*200);
-    //DisplayBufferModeNormal(DrawBufferNormal, display_buffer, current_rvb);
-    for (s32 i = 0; i < fade_duration; ++i) {
-        do_fade(&rvb_pres, &current_rvb);
-        advance_frame();
-        readinput();
-        if (TOUCHE(SC_SPACE) || but0pressed() || but1pressed()) {
-            goto end;
+    memcpy(DrawBufferNormal, PLAN2BIT, SCREEN_WIDTH * SCREEN_HEIGHT);
+    DisplayBufferModeNormal(DrawBufferNormal, display_buffer);
+
+    // The PC counts each group down through zero. The logo uses (-1, 8),
+    // giving nine skippable groups regardless of the length of CD track 12.
+    for (; intro_groups >= 0; --intro_groups) {
+        for (s32 tick = 0; tick < ticks_per_group; ++tick) {
+            do_fade(&rvb_pres, &current_rvb);
+            advance_frame();
         }
     }
-    // TODO: wait for fixed duration if CD music not available
-    while (is_ogg_playing) {
-        advance_frame();
-        readinput();
-        if (TOUCHE(SC_SPACE) || but0pressed() || but1pressed()) {
-            goto end;
+    readinput();
+    for (; skippable_groups >= 0; --skippable_groups) {
+        for (s32 tick = 0; tick < ticks_per_group; ++tick) {
+            if (TOUCHE(SC_SPACE) || but0pressed() || but1pressed()) {
+                goto finish;
+            }
+            do_fade(&rvb_pres, &current_rvb);
+            advance_frame();
+            readinput();
         }
     }
-    end:
+finish:
     fade_out(2, &rvb_pres);
-    WaitNSynchro(1);
 }
 
 //71A70
@@ -2828,7 +2832,7 @@ void DO_UBI_LOGO(void) {
     current_pal_id = 0;
     LOAD_SCREEN();
     INIT_FADE_IN();
-    play_cd_track(12, false); // CD track 12: Intro music - "Ubisoft Presents"
+    start_cd_ubi_soft();
     updateLogo(60, -1, 8);
     FIN_PC();
     stop_cd();

@@ -27,7 +27,12 @@ void start_cd_credits(void) {
 
 //1CF54
 void start_cd_ubi_soft(void) {
-    //stub
+    if (JeuCracker) {
+        MusicCdActive = false;
+    }
+    if (MusicCdActive) {
+        play_cd_track(12, false); // Ubisoft Presents
+    }
 }
 
 //optimized out
@@ -42,8 +47,7 @@ void start_cd_suspence(void) {
 
 //1CF7C
 void start_cd_gros_rayman(void) {
-    //play_cd_track(19); // Menu music - "World Map"
-    // TODO: remove this once DoCdRap() is implemented (I think that loops the menu music)
+    // Empty in the PC executable.
 }
 
 //1CF80
@@ -65,6 +69,7 @@ void DoCdRap(void) {
             start_cd_bbdead();
         }
     }
+    ++CompteurTrameAudio;
 }
 
 //1CFD4
@@ -89,9 +94,9 @@ void start_cd_gameover(void) {
 
 //1D028
 void stop_cd(void) {
+    CdromStopSelectedDrive();
     cdTime = 0; // Re-arm TestCdLoop so gameplay restarts its level track after speech.
     SetCompteurTrameAudio();
-    is_ogg_playing = false;
 }
 
 //1D050

@@ -25,10 +25,17 @@ void sub_3E780(void) {
     print_once("Not implemented: sub_3E780"); //stub
 }
 
+// Mixing runs on the game thread, but voices can survive a bank change.
+static void retire_bank_voices(const u8* bank) {
+    for (s32 i = 0; i < COUNT(digi_voices); ++i) {
+        if (digi_voices[i].bank_data == bank) {
+            memset(&digi_voices[i], 0, sizeof(digi_voices[i]));
+        }
+    }
+}
+
 //3E820
 void LoadBnkFile(s32 header_index, s32 data_index, bnk_header_t* headers, u8** data) {
-    lock_audio(); // added
-
     // Load sound header
     FILE* fp = open_data_file("SNDH8B.DAT", false);
     if (!fp) {
@@ -50,8 +57,9 @@ void LoadBnkFile(s32 header_index, s32 data_index, bnk_header_t* headers, u8** d
     if (!fp) {
         rayman_sound_fatal_error("Fichier data introuvable.\n");
     }
-    header_info = snd8b_data_infos + header_index;
+    header_info = snd8b_data_infos + data_index;
     if (*data != NULL) {
+        retire_bank_voices(*data); //added
         free(*data);
     }
     *data = (u8*)malloc(header_info->size);
@@ -75,8 +83,6 @@ void LoadBnkFile(s32 header_index, s32 data_index, bnk_header_t* headers, u8** d
         bnk_header[i].offset += (s32)*data;
     }
 #endif
-
-    unlock_audio(); // added
 }
 
 void LoadBnkFile_debug(s32 sound_set, s32 a2, u8** sound_buffer) {
@@ -99,6 +105,9 @@ void LoadBnkFile_debug(s32 sound_set, s32 a2, u8** sound_buffer) {
     // Load sound data
     archive_header_t* data_info = &snd8b_data_infos[sound_set];
     size_t sound_size = data_info->size;
+    if (*sound_buffer) {
+        retire_bank_voices(*sound_buffer);
+    }
     void* temp = realloc(*sound_buffer, sound_size);
     if (!temp) fatal_error();
     *sound_buffer = (u8*)temp;
@@ -165,8 +174,8 @@ s16 KeyOn(u8 bank, u8 prog, u8 tone, u8 note, u8 volume, u8 pan) {
 
     if (bank == 1) {
         bnk_header_t* bnk_header = bnkHeaderWorld + prog;
+        snd.bank_data = bnkDataWorld;
         snd.data = bnkDataWorld + bnk_header->offset;
-        snd.offset = bnk_header->offset;
         snd.size = bnk_header->size;
         snd.bytes_per_sample = 1;
         snd.sample_count = snd.size;
@@ -180,8 +189,8 @@ s16 KeyOn(u8 bank, u8 prog, u8 tone, u8 note, u8 volume, u8 pan) {
         snd.pan = pan;
     } else {
         bnk_header_t* bnk_header = bnkHeaderFixe + prog;
+        snd.bank_data = bnkDataFixe;
         snd.data = bnkDataFixe + bnk_header->offset;
-        snd.offset = bnk_header->offset;
         snd.size = bnk_header->size;
         snd.sample_count = snd.size;
         snd.loop_length = bnk_header->loop_length;
@@ -219,10 +228,17 @@ void KeyVol(s32 voice_id, s32 volume, s32 pan) {
 
 //3EC78
 void DigiMusicDone(void) {
-    for (s32 i = 0; i < COUNT(voice_table); ++i) {
-        KeyOff(i, 0, 0, 0, 0);
-    }
-    print_once("Not implemented: DigiMusicDone"); //stub
+    // DOS keys off its voices and shuts down the DIGI driver. The samples
+    // and voices belong to the game here, while the host owns the audio device.
+    memset(digi_voices, 0, sizeof(digi_voices));
+    free(bnkDataFixe);
+    bnkDataFixe = NULL;
+    free(bnkDataWorld);
+    bnkDataWorld = NULL;
+    FreeTchatchVignette();
+    free(TchachPerduPtr);
+    TchachPerduPtr = NULL;
+    TchachPerduSize = 0;
 }
 
 //3ECC4

@@ -54,19 +54,24 @@ void DO_MAIN_LOOP_PC_NORMAL(u8* a1) {
             DoPaletteSpecialPC(); //TODO
         }
         DO_SWAP_PALETTE();
-        if (fixon || fixontemp) {
-            if (Mode_Pad == 1 && Main_Control) {
-                Swap_And_Test_Joystick(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2);
-            } else {
-                Swap_To_Screen(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2); //TODO
+        // The DOS display copy is only needed with a separate destination surface.
+        if (DisplayBufferNormal) {
+            s32 left = 0, top = 0, right = SCREEN_WIDTH;
+            s32 bottom = MIN(Bloc_lim_H2, SCREEN_HEIGHT);
+            if (!fixon && !fixontemp) {
+                left = MAX(0, Bloc_lim_W1);
+                top = MAX(0, Bloc_lim_H1);
+                right = MIN(Bloc_lim_W2, SCREEN_WIDTH);
             }
-        } else {
-            // stub
-            // TODO: work out what is happening here
-            if (Mode_Pad == 1 && Main_Control) {
-                Swap_And_Test_Joystick(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2);
-            } else {
-                Swap_To_Screen(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2); //TODO
+            if (left < right && top < bottom) {
+                s32 offset = top * SCREEN_WIDTH + left;
+                u8* source = DrawBufferNormal + offset;
+                u8* dest = DisplayBufferNormal + offset;
+                if (Mode_Pad == 1 && Main_Control && Swap_And_Test_Joystick) {
+                    Swap_And_Test_Joystick(source, dest, right - left, bottom - top);
+                } else {
+                    Swap_To_Screen(source, dest, right - left, bottom - top);
+                }
             }
         }
 
@@ -111,9 +116,7 @@ void DO_MAIN_LOOP_PC_NORMAL(u8* a1) {
         }
 
         Display_and_free_luciole(DrawBufferNormal);
-        clear_borders_Normal(DrawBufferNormal + Bloc_lim_W1 + (Bloc_lim_H1 << 8) - 4 + (Bloc_lim_H1 << 6),
-                             Bloc_lim_H2 - Bloc_lim_H1,
-                             Bloc_lim_W2 - Bloc_lim_W1 + 4); //TODO
+        clear_borders_Normal(DrawBufferNormal, Bloc_lim_W1, Bloc_lim_H1, Bloc_lim_W2, Bloc_lim_H2);
 
         if (is_fee) {
             DISPLAY_TEXT_FEE();
@@ -202,7 +205,31 @@ void DO_MAIN_LOOP_PC_X(void) {
 
 //17CB8
 void init_arg(s32 argc, char** argv) {
-    print_once("Not implemented: init_arg"); //stub
+    // An empty prefix is the portable equivalent of the DOS default ".\\".
+    CheminSauvegarde[0] = '\0';
+    for (s32 i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (strcasecmp(arg, "FREQ70") == 0) {
+            Frequence = 70;
+        } else if (strncasecmp(arg, "SAVE", 4) == 0) {
+            const char* equals = strchr(arg, '=');
+            if (!equals || !equals[1]) {
+                FatalError("Expected SAVE=directory.");
+            }
+            const char* path = equals + 1;
+            size_t length = strlen(path);
+            bool has_separator = path[length - 1] == '/' || path[length - 1] == PATH_SEP[0];
+            if (length >= sizeof(CheminSauvegarde) - (has_separator ? 0 : 1)) {
+                FatalError("SAVE directory path is too long.");
+            }
+            // DOS uppercases argv in place. Preserve case on native filesystems.
+            memcpy(CheminSauvegarde, path, length);
+            if (!has_separator) {
+                CheminSauvegarde[length++] = PATH_SEP[0];
+            }
+            CheminSauvegarde[length] = '\0';
+        }
+    }
 }
 
 //17DD8
@@ -306,7 +333,6 @@ void PcMain(void) {
         DO_NEW_MENUS();
 
         if (!fin_de_rayman && !ModeDemo && Frequence != 70) {
-            // TODO: What to do if the correct audio file is not present?
             playVideo(CheminSauvegarde, "intro.dat", 20);
         }
 

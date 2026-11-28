@@ -43,14 +43,8 @@ FILE* open_data_file(const char* filename, bool error_is_fatal) {
 	return fp;
 }
 
-mem_t* read_entire_file(const char* filename, bool error_is_fatal) {
+static mem_t* read_open_file(FILE* fp, const char* filename) {
 	mem_t* result = NULL;
-	FILE* fp = fopen(filename, "rb");
-    if (!fp) {
-        char data_path[256];
-        snprintf(data_path, 256, "data" PATH_SEP "%s", filename);
-        fp = fopen(data_path, "rb");
-    }
 	if (fp) {
 		struct stat st;
 		if (fstat(fileno(fp), &st) == 0) {
@@ -72,14 +66,12 @@ mem_t* read_entire_file(const char* filename, bool error_is_fatal) {
 			}
 		}
 		fclose(fp);
-	} else if (error_is_fatal) {
-		char message[256];
-		snprintf(message, 256, "Error: couldn't locate %s\n", filename);
-		fprintf(stdout, "%s", message);
-		message_box(message);
-		fatal_error();
 	}
 	return result;
+}
+
+mem_t* read_entire_file(const char* filename, bool error_is_fatal) {
+    return read_open_file(open_data_file(filename, error_is_fatal), filename);
 }
 
 s32 mem_write(void* src, mem_t* mem, size_t bytes_to_write) {

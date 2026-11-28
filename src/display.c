@@ -907,8 +907,8 @@ void PouvoirsParMap(void) {
 }
 
 //35F70
-void sub_35F70(void) {
-    print_once("Not implemented: sub_35F70"); //stub
+void CalibrateClockTickSampling(void) {
+    // DOS measures clock-tick jitter to select a gameport polling method.
 }
 
 //3609C
@@ -946,7 +946,7 @@ void FIRST_INIT(void) {
     InitModeNormalWithFrequency(VGA_FREQ);
     use_sync = 1;
     set_speaker_on();
-    sub_35F70();
+    CalibrateClockTickSampling();
     path_has_changed = 0;
 }
 
@@ -1207,7 +1207,7 @@ void DEPART_LEVEL(void) {
 //36B0C
 void REMOVE_FICHIER(void) {
     char filename[512];
-    snprintf(filename, 512, "RAYMAN%d.SAV", fichier_selectionne);
+    get_save_slot_path(filename, sizeof(filename), fichier_selectionne);
     remove(filename);
 }
 
@@ -1477,9 +1477,7 @@ bool SelectButPressed(void) {
 void ToDoAtExit(void) {
     Reset_Clavier();
 //    set_speaker_off();
-    if (MusicCdActive) {
-        DoneMusic();
-    }
+    DoneMusic(); // This is conditional on MusicCdActive in DOS, but we run it unconditionally because a disabled track may still own its decoder.
     if (ModeVideoActuel != MODE_TEXT) {
         InitTextMode();
     }

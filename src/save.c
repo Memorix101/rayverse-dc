@@ -284,6 +284,19 @@ void sav_set_ALL_WORLD(u8 which_save) {
 }
 #endif
 
+void get_save_slot_path(char* path, size_t capacity, s32 slot) {
+    snprintf(path, capacity, "%sRAYMAN%d.SAV", CheminSauvegarde, slot);
+}
+
+static mem_t* read_save_file(const char* path) {
+    // Keep the usual data/ lookup for the default directory. An explicit
+    // SAVE directory owns its slots and CFG, even when one of them is absent.
+    if (!CheminSauvegarde[0]) {
+        return read_entire_file(path, false);
+    }
+    return read_open_file(fopen(path, "rb"), path);
+}
+
 // sub_746D0
 // Partly based on https://github.com/RayCarrot/RayCarrot.Rayman/blob/3bf249b64da4254c03fa49a15bb9d5691ddfce66/RayCarrot.Rayman/Encoder/Rayman12PCSaveDataEncoder.cs
 void load_sav(u8 which_save) {
@@ -291,8 +304,8 @@ void load_sav(u8 which_save) {
         return;
     }
 	char filename[512];
-	snprintf(filename, 512, "RAYMAN%d.SAV", which_save);
-	mem_t* encoded = read_entire_file(filename, false);
+	get_save_slot_path(filename, sizeof(filename), which_save);
+	mem_t* encoded = read_save_file(filename);
 	if (encoded) {
 #ifdef NEED_SAV_ENCODE_DECODE_TEST
 		test_sav_encode_decode(encoded);
@@ -615,7 +628,7 @@ bool SaveGameOnDisk(u8 which_save) {
 
 
     char filename[512];
-    snprintf(filename, 512, "RAYMAN%d.SAV", which_save);
+    get_save_slot_path(filename, sizeof(filename), which_save);
     FILE* fp = fopen(filename, "wb");
     bool has_error = fp == NULL;
     if (fp) {
@@ -642,9 +655,9 @@ bool LoadGameOnDisk(u8 which_save) {
     if (which_save < 1 || which_save > 3) {
         return true;
     }
-    char save_filename[32];
-    snprintf(save_filename, sizeof(save_filename), "RAYMAN%d.SAV", which_save);
-    mem_t* encoded = read_entire_file(save_filename, false);
+    char save_filename[128];
+    get_save_slot_path(save_filename, sizeof(save_filename), which_save);
+    mem_t* encoded = read_save_file(save_filename);
     bool has_error = false;
     if (encoded) {
         u8 checksum = 0;
@@ -694,9 +707,9 @@ bool LoadInfoGame(u8 which_save) {
     if (which_save < 1 || which_save > 3) {
         return true;
     }
-    char save_filename[32];
-    snprintf(save_filename, sizeof(save_filename), "RAYMAN%d.SAV", which_save);
-    mem_t* encoded = read_entire_file(save_filename, false);
+    char save_filename[128];
+    get_save_slot_path(save_filename, sizeof(save_filename), which_save);
+    mem_t* encoded = read_save_file(save_filename);
     bool has_error = false;
     if (encoded) {
         u8 checksum = 0;
@@ -802,7 +815,9 @@ bool SaveOptionsOnDisk(void) {
 
     bool result = false;
     if (mem->len == config_size) {
-        FILE* fp = fopen("RAYMAN.CFG", "wb");
+        char path[128];
+        snprintf(path, sizeof(path), "%sRAYMAN.CFG", CheminSauvegarde);
+        FILE* fp = fopen(path, "wb");
         if (fp != NULL) {
             result = fwrite(mem->data, 1, mem->len, fp) == mem->len;
             if (fclose(fp) != 0) {
@@ -817,7 +832,9 @@ bool SaveOptionsOnDisk(void) {
 
 //75268
 bool LoadOptionsOnDisk(void) {
-    mem_t* mem = read_entire_file("RAYMAN.CFG", false);
+    char path[128];
+    snprintf(path, sizeof(path), "%sRAYMAN.CFG", CheminSauvegarde);
+    mem_t* mem = read_save_file(path);
     if (mem) {
         if (mem->len != 0x84) {
             free(mem);

@@ -27,6 +27,8 @@ void linux_end_frame(app_state_t* app_state);
 void message_box(const char* message);
 
 // lowlevel.c
+u32 read_cd_clock_ticks(void);
+void CopyFourModeXPlanes(void);
 void display_emptypicture(void);
 void display_anypicture(void);
 void select_display_buffer(u8* buffer);
@@ -46,7 +48,7 @@ void DisplayAnyPictureNormal(u8* source_buffer, u8* dest_buffer, s32 source_x, s
 void ClearDrawAndDisplayBufferNormal(u8* draw_buf, u8* display_buf);
 void N_CLRSCR(u8* buffer);
 void Swap_To_Screen(u8* draw_buf, u8* display_buf, s32 width, s32 height);
-void clear_borders_Normal(u8* buffer, s32 height, s32 width);
+void clear_borders_Normal(u8* buffer, s32 left, s32 top, s32 right, s32 bottom);
 void Copy_Plan0Diff_To_Buf(u8* source, u8* dest, s32 width, s32 height, s32 draw_width);
 void Display_Bloc(void* a1, void* a2);
 void Display_Bloc_Plein(void* a1, void* a2);
@@ -206,6 +208,7 @@ void DoCdRap(void);
 void start_cd_bbdead(void);
 void start_cd_gameover(void);
 void stop_cd(void);
+u32 read_cd_clock_ticks(void);
 bool cd_playing(void);
 
 // basic.c
@@ -427,6 +430,9 @@ void allocateGrille(obj_t* obj);
 void DO_ONE_PINK_CMD(obj_t* obj);
 void DoLidolPinkRaymanZDD(obj_t* obj);
 
+// cdrom.c
+void CdromStopSelectedDrive(void);
+
 // clown.c
 void DO_CLOWN_TNT_COMMAND(obj_t* obj);
 void DO_CLOWN_TNT2_COMMAND(obj_t* obj);
@@ -581,7 +587,7 @@ void END_LOADER_ANIM(void);
 void DO_GROS_RAYMAN(void);
 void START_LEVEL_ANIM(void);
 void PouvoirsParMap(void);
-void sub_35F70(void);
+void CalibrateClockTickSampling(void);
 void sub_3609C(void);
 void sub_36150(void);
 void FIRST_INIT(void);
@@ -1429,7 +1435,7 @@ void DO_RAY_ON_MS(void);
 void DO_RAYMAN(void);
 void INIT_PC(void); // NOTE: maybe these need to be moved to a separate source file?
 void FIN_PC(void);
-void updateLogo(s32 fade_duration, s32 a2, s32 a3);
+void updateLogo(s32 ticks_per_group, s16 intro_groups, s16 skippable_groups);
 void LOAD_SCREEN(void);
 void sub_71A84(void);
 void sub_71A98(void);
@@ -1448,6 +1454,7 @@ void storeWorldInfoAcces(void);
 void retrieveWorldInfoAccess(void);
 void file_size(void);
 bool SaveGameOnDisk(u8 which_save);
+void get_save_slot_path(char* path, size_t capacity, s32 slot);
 bool LoadGameOnDisk(u8 which_save);
 bool LoadInfoGame(u8 which_save);
 bool SaveOptionsOnDisk(void);
@@ -1597,11 +1604,9 @@ void destroy_image(image_t* image);
 s64 get_clock(void);
 float get_seconds_elapsed(s64 start, s64 end);
 // sound.c
-void lock_audio(void);
-void unlock_audio(void);
 void game_get_sound_samples(game_sound_buffer_t* output_buffer);
 s16 play_digi_snd(snd_t* snd);
-void play_cd_track(s32 track_number, bool looping);
+bool play_cd_track(s32 track_number, bool looping);
 void play_movie_music(const char* movie_filename, s32 cd_track);
 void stop_cd_music(void);
 ogg_t open_cd_vorbis(s32 track_number, bool looping);

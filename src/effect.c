@@ -1476,9 +1476,10 @@ void Do_Effect_Pause(void) {
     if (freeze_sound) {
         start_freeze_snd();
     }
-    /* The PC pauses the CD and offsets its DOS playback timer on return.
-     * Holding the OGG decoder in place does both for our sample-based backend;
-     * stop_cd() would instead re-arm level music and restart the track. */
+    // The drive timer keeps running even in the silent interval before replay.
+    const bool pause_cd_timer = USE_DOS_CD_LOOP_TIMING && MusicCdActive && cdTime > 0;
+    const u32 pause_start = pause_cd_timer ? read_cd_clock_ticks() : 0;
+    // Holding the decoder preserves the playback position for either loop policy.
     if (resume_music) {
         is_ogg_playing = false;
     }
@@ -1504,6 +1505,9 @@ void Do_Effect_Pause(void) {
     pause_delay_frames = 0;
     pause_counter = 0;
 
+    if (pause_cd_timer) {
+        cdTimeStart += read_cd_clock_ticks() - pause_start;
+    }
     if (resume_music) {
         is_ogg_playing = true;
     }

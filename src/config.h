@@ -11,6 +11,13 @@
 // Comment out to use the original DOS rounding for scrolling background bands.
 #define FIX_BACKGROUND_SCROLL_JITTER
 
+// Set to 1 to exercise the DOS level-music timer and drive restart sequence
+// using the numbered OGG tracks. By default the mixer loops them at EOF.
+#define USE_DOS_CD_LOOP_TIMING 0
+
+// Opt in to diagnostics for legacy DOS hardware calls bypassed by the port.
+//#define NOTIFY_UNIMPLEMENTED_DOS_FUNCS
+
 // Older graphics cards might only work if the texture size is a power of two.
 // This could be relevant if you want to get Rayverse to work on Win9x on period-correct hardware.
 // If set, will use power-of-two sized textures (only applies to Windows in OpenGL 1.1/non-ImGui enabled mode)

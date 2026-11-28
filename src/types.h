@@ -68,7 +68,7 @@ typedef struct voice_t {
 
 typedef struct snd_t {
     u8* data;
-    s32 offset;
+    const u8* bank_data; // Owning sample bank, or NULL for vignette speech.
     s32 size;
     s32 sample_count;
     s32 loop_length;
