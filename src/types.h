@@ -115,11 +115,13 @@ typedef struct win32_sound_output_t {
 	u32 samples_per_second;
 	u32 bytes_per_sample;
 	u32 secondary_buffer_size;
-	u32 running_sample_index;
-	u32 safety_bytes;
+	s64 play_frame;        // Unwrapped stereo PCM frame positions
+	s64 next_write_frame;
+	s64 cursor_clock;
+	u32 pending_frames;    // Mixed samples retained until DirectSound accepts them
 	IDirectSound* dsound; // NOTE: need to #include <mmsystem.h> and <dsound.h>
 	IDirectSoundBuffer* secondary_buffer;
-	bool is_valid;
+	bool playing;
 } win32_sound_output_t;
 #else
 typedef struct sdl_sound_output_t {
@@ -156,6 +158,9 @@ typedef struct win32_state_t {
     HINSTANCE instance;
     HCURSOR cursor;
     WNDCLASSA window_class;
+    s32 texture_width, texture_height;
+    s64 pacing_hz;
+    s64 pacing_remainder;
     win32_sound_output_t sound_output;
 } win32_state_t;
 #else

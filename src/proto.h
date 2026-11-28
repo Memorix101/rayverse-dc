@@ -11,11 +11,14 @@ extern "C" {
 void win32_get_window_dimension(HWND window, int* client_width, int* client_height);
 LRESULT CALLBACK win32_main_window_callback(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 void win32_init_game(void);
+void win32_wait_for_frame(app_state_t* app_state);
 void win32_advance_frame(app_state_t* app_state);
 void win32_prepare_frame(app_state_t* app_state);
 void win32_end_frame(app_state_t* app_state);
+// win32_opengl.c
+void win32_upload_screen_texture(app_state_t* app_state, const surface_t* surface);
 // win32_sound.c
-void win32_produce_sound_for_frame(app_state_t* app_state, win32_sound_output_t* sound, game_sound_buffer_t* game_sound_buffer, s64 flip_clock);
+void win32_produce_sound_for_frame(app_state_t* app_state);
 #else
 void linux_advance_frame(app_state_t* app_state);
 void linux_prepare_frame(app_state_t* app_state);

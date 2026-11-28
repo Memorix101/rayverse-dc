@@ -243,6 +243,39 @@ bool process_input(HWND window) {
 	return true;
 }
 
+// Called after drawing, immediately before the main window's swap in both backends.
+void win32_wait_for_frame(app_state_t* app_state) {
+    s64 now = get_clock();
+    s64 hz = app_state->target_game_hz;
+    if (app_state->win32.pacing_hz != hz) {
+        app_state->win32.pacing_hz = hz;
+        app_state->frame_clock = now;
+        app_state->win32.pacing_remainder = 0;
+        return;
+    }
+
+    s64 ticks = performance_counter_frequency + app_state->win32.pacing_remainder;
+    s64 deadline = app_state->frame_clock + ticks / hz;
+    app_state->win32.pacing_remainder = ticks % hz;
+    if (now - deadline >= performance_counter_frequency / hz) {
+        // A load or debugger pause missed a whole tick. Resume at normal speed.
+        app_state->frame_clock = now;
+        app_state->win32.pacing_remainder = 0;
+        return;
+    }
+    while (now < deadline) {
+        s64 remaining_ms = (deadline - now) * 1000 / performance_counter_frequency;
+        if (remaining_ms > 21 && hz < 50) {
+            Sleep(20);
+            win32_produce_sound_for_frame(app_state);
+        } else if (remaining_ms > 1) {
+            Sleep((DWORD)(remaining_ms - 1));
+        }
+        now = get_clock();
+    }
+    app_state->frame_clock = deadline;
+}
+
 void win32_init_game(void) {
     app_state_t* app_state = &global_app_state;
 
@@ -257,7 +290,7 @@ void win32_init_game(void) {
     performance_counter_frequency = perf_counter_frequency_result.QuadPart;
     // Make Sleep() more granular
     UINT desired_scheduler_granularity_ms = 1;
-    bool sleep_is_granular = (timeBeginPeriod(desired_scheduler_granularity_ms) == TIMERR_NOERROR);
+    timeBeginPeriod(desired_scheduler_granularity_ms);
 
     HDC monitor_refresh_dc = GetDC(app_state->win32.window);
     s32 refresh_rate = GetDeviceCaps(monitor_refresh_dc, VREFRESH);
@@ -277,10 +310,7 @@ void win32_init_game(void) {
     sound_output->samples_per_second = 44100;
     sound_output->bytes_per_sample = sizeof(s16) * 2;
     sound_output->secondary_buffer_size = sound_output->samples_per_second * sound_output->bytes_per_sample; // 1 second
-    sound_output->safety_bytes = (u32)((float)(sound_output->samples_per_second * sound_output->bytes_per_sample) * app_state->target_seconds_per_frame * 0.3333f);
     win32_init_dsound(app_state->win32.window, sound_output);
-    win32_clear_sound_buffer(sound_output);
-    VFUNC(sound_output->secondary_buffer, Play) (SELF(sound_output->secondary_buffer) 0, 0, DSBPLAY_LOOPING);
 
     game_init_sound(&app_state->game.sound_buffer, (s32)sound_output->samples_per_second);
 
@@ -288,7 +318,7 @@ void win32_init_game(void) {
         game_init(&app_state->game);
     }
 
-    app_state->flip_clock = get_clock();
+    win32_enable_vsync(app_state);
 
     global_app_state.running = true;
 }
@@ -339,56 +369,10 @@ int main(int argc, char** argv) {
 	memset(&app_state->offscreen_surface, 0, sizeof(app_state->offscreen_surface));
 	surface_resize(&app_state->offscreen_surface, desired_width, desired_height, USE_POWER_OF_2_TEXTURES_ON_WINDOWS);
 
-	memset(&app_state->game_surface, 0, sizeof(app_state->game_surface));
-	surface_resize(&app_state->game_surface, 320, 200, USE_POWER_OF_2_TEXTURES_ON_WINDOWS);
-	app_state->active_surface = &app_state->game_surface;
-
-
-
-	// Initialize timing-related stuff.
-	LARGE_INTEGER perf_counter_frequency_result;
-	QueryPerformanceFrequency(&perf_counter_frequency_result);
-	performance_counter_frequency = perf_counter_frequency_result.QuadPart;
-	// Make Sleep() more granular
-	UINT desired_scheduler_granularity_ms = 1;
-	bool sleep_is_granular = (timeBeginPeriod(desired_scheduler_granularity_ms) == TIMERR_NOERROR);
-
-	HDC monitor_refresh_dc = GetDC(app_state->win32.window);
-	s32 refresh_rate = GetDeviceCaps(monitor_refresh_dc, VREFRESH);
-	ReleaseDC(app_state->win32.window, monitor_refresh_dc);
-
-	if (refresh_rate > 1) {
-		monitor_refresh_hz = refresh_rate;
-	} else {
-		monitor_refresh_hz = 60;
-	}
-
-	app_state->target_game_hz = 60;
-	app_state->target_seconds_per_frame = 1.0f / (float)app_state->target_game_hz;
-
-
-	// Initialize DirectSound.
-	win32_sound_output_t* sound_output = &app_state->win32.sound_output;
-	sound_output->samples_per_second = 44100;
-	sound_output->bytes_per_sample = sizeof(s16) * 2;
-	sound_output->secondary_buffer_size = sound_output->samples_per_second * sound_output->bytes_per_sample; // 1 second
-	sound_output->safety_bytes = (u32)((float)(sound_output->samples_per_second * sound_output->bytes_per_sample) * app_state->target_seconds_per_frame * 0.3333f);
-	win32_init_dsound(app_state->win32.window, sound_output);
-	win32_clear_sound_buffer(sound_output);
-	VFUNC(sound_output->secondary_buffer, Play) (SELF(sound_output->secondary_buffer) 0, 0, DSBPLAY_LOOPING);
-
-	game_init_sound(&app_state->game.sound_buffer, (s32)sound_output->samples_per_second);
-
-	if (!app_state->game.initialized) {
-		game_init(&app_state->game);
-	}
+	win32_init_game();
 
 	ShowWindow(app_state->win32.window, SW_SHOW);
 	SwapBuffers(wglGetCurrentDC()); // the very first frame, this may stall for a bit, so do this before entering the loop
-
-	app_state->flip_clock = get_clock();
-
-	global_app_state.running = true;
 	return main_Ray(argc, argv); // run the game!
 }
 
@@ -403,19 +387,11 @@ void win32_prepare_frame(app_state_t* app_state) {
 }
 
 void win32_end_frame(app_state_t* app_state) {
-	s64 frames_elapsed = 0;
-	s64 clocks_per_tick = performance_counter_frequency / app_state->target_game_hz;
-	while (frames_elapsed < 1) {
-		frames_elapsed = ((get_clock() / clocks_per_tick) - (app_state->frame_clock / clocks_per_tick));
-		Sleep(1);
-	}
-	app_state->frame_clock += clocks_per_tick * frames_elapsed;
-
 	opengl_upload_surface(app_state, app_state->active_surface, app_state->client_width, app_state->client_height);
-	win32_produce_sound_for_frame(app_state, &app_state->win32.sound_output, &app_state->game.sound_buffer, app_state->flip_clock);
+	win32_produce_sound_for_frame(app_state);
+	win32_wait_for_frame(app_state);
 
 	SwapBuffers(wglGetCurrentDC());
-	app_state->flip_clock = get_clock();
 }
 
 void win32_advance_frame(app_state_t* app_state) {

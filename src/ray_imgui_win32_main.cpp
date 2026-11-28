@@ -231,14 +231,6 @@ void rayverse_imgui_init_opengl(app_state_t* app_state) {
 
 
 extern "C" void win32_prepare_frame(app_state_t* app_state) {
-    s64 frames_elapsed = 0;
-    s64 clocks_per_tick = performance_counter_frequency / app_state->target_game_hz;
-    while (frames_elapsed < 1) {
-        frames_elapsed = ((get_clock() / clocks_per_tick) - (app_state->frame_clock / clocks_per_tick));
-        Sleep(1);
-    }
-    app_state->frame_clock += clocks_per_tick * frames_elapsed;
-
     global_app_state.was_client_leftclicked = false;
     // Poll and handle messages (inputs, window resize, etc.)
     // See the WndProc() function below for our to dispatch events to the Win32 backend.
@@ -267,11 +259,10 @@ extern "C" void win32_prepare_frame(app_state_t* app_state) {
     glDrawBuffer(GL_BACK);
     glViewport(0, 0, global_app_state.client_width, global_app_state.client_height);
 
-    glBindTexture(GL_TEXTURE_2D, app_state->opengl.screen_texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, surface->width_pow2, surface->height_pow2, 0, GL_BGRA, GL_UNSIGNED_BYTE, surface->memory);
+    win32_upload_screen_texture(app_state, surface);
 
     // Output sound
-    win32_produce_sound_for_frame(app_state, &app_state->win32.sound_output, &app_state->game.sound_buffer, app_state->flip_clock);
+    win32_produce_sound_for_frame(app_state);
 
     // Build the ImGui layout
     build_docking_layout();
@@ -311,8 +302,8 @@ extern "C" void win32_prepare_frame(app_state_t* app_state) {
     }
 
     // Present
+    win32_wait_for_frame(app_state);
     ::SwapBuffers(g_MainWindow.hDC);
-    app_state->flip_clock = get_clock();
 }
 
 extern "C" void win32_advance_frame(app_state_t* app_state) {

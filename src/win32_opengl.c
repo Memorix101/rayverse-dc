@@ -1,17 +1,18 @@
-const char* wgl_extensions_string;
+static PROC win32_get_wgl_proc(const char* name) {
+    PROC proc = wglGetProcAddress(name);
+    // Some Windows GL drivers return sentinel values for unsupported functions.
+    if ((size_t)proc <= 3 || (size_t)proc == (size_t)-1) return NULL;
+    return proc;
+}
 
-typedef const char *(WINAPI * PFNWGLGETEXTENSIONSSTRINGARBPROC) (void);
-typedef BOOL (WINAPI * PFNWGLSWAPINTERVALEXTPROC) (int interval);
-
-PFNWGLGETEXTENSIONSSTRINGARBPROC wglGetExtensionsStringARB;
-PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT;
-
-bool win32_wgl_extension_supported(const char* extension_name) {
-	if (wgl_extensions_string == NULL) {
-		return false;
-	}
-	bool supported = (strstr(wgl_extensions_string, extension_name) != NULL);
-	return supported;
+// The native and ImGui backends each make their main WGL context current
+// before calling win32_init_game().
+static void win32_enable_vsync(app_state_t* app_state) {
+    typedef BOOL (WINAPI *set_interval_t)(int);
+    typedef int (WINAPI *get_interval_t)(void);
+    set_interval_t set_interval = (set_interval_t)win32_get_wgl_proc("wglSwapIntervalEXT");
+    get_interval_t get_interval = (get_interval_t)win32_get_wgl_proc("wglGetSwapIntervalEXT");
+    app_state->vsync_enabled = set_interval && set_interval(1) && (!get_interval || get_interval() == 1);
 }
 
 bool win32_init_opengl(app_state_t* app_state) {
@@ -72,20 +73,6 @@ bool win32_init_opengl(app_state_t* app_state) {
 	const char* extensions_string = (const char*) glGetString(GL_EXTENSIONS);
 	//puts(extensions_string);
 
-#define GET_WGL_PROC(proc, type) do { proc = (type) wglGetProcAddress(#proc); } while(0)
-
-	GET_WGL_PROC(wglSwapIntervalEXT, PFNWGLSWAPINTERVALEXTPROC);
-	
-	GET_WGL_PROC(wglGetExtensionsStringARB, PFNWGLGETEXTENSIONSSTRINGARBPROC);
-	if (wglGetExtensionsStringARB) {
-		GET_WGL_PROC(wglSwapIntervalEXT, PFNWGLSWAPINTERVALEXTPROC);
-		if (wglSwapIntervalEXT) {
-			wglSwapIntervalEXT(1);
-//			printf("enabling vsync\n");
-			app_state->vsync_enabled = true;
-		}
-	}
-
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &app_state->opengl.max_texture_size);
 
 	glEnable(GL_TEXTURE_2D); // is this needed?
@@ -139,14 +126,26 @@ void surface_resize(surface_t* surface, int width, int height, bool use_power_of
 	surface_clear(surface);
 }
 
+void win32_upload_screen_texture(app_state_t* app_state, const surface_t* surface) {
+    s32 width = surface->width_pow2;
+    s32 height = surface->height_pow2;
+    glBindTexture(GL_TEXTURE_2D, app_state->opengl.screen_texture);
+    if (width != app_state->win32.texture_width || height != app_state->win32.texture_height) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, surface->memory);
+        app_state->win32.texture_width = width;
+        app_state->win32.texture_height = height;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, surface->memory);
+    }
+}
+
 void opengl_upload_surface(app_state_t* app_state, surface_t* surface, int client_width, int client_height) {
 	glDrawBuffer(GL_BACK);
 	glViewport(0, 0, client_width, client_height);
 //	glViewport(0, 0, surface->width, surface->height);
 //	glViewport(0, 0, surface->width_pow2, surface->height_pow2);
 
-	glBindTexture(GL_TEXTURE_2D, app_state->opengl.screen_texture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, surface->width_pow2, surface->height_pow2, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, surface->memory);
+	win32_upload_screen_texture(app_state, surface);
 
 	GLenum error = glGetError();
 	if (error) {
