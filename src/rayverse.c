@@ -1,71 +1,5 @@
-// Music backend on the Dreamcast: 0 = stream the .ogg files from the data track through
-// kos-ports' Tremor decoder (thread-based, integer math), 1 = Red Book CDDA played by the
-// GD-ROM drive (needs the audio tracks on the disc, see tools/make_cdi.sh MUSIC=cdda).
-#ifndef DC_MUSIC_CDDA
-#define DC_MUSIC_CDDA 0
-#endif
-
-#ifdef _WIN32
-// Headers specific to Windows
-#include <malloc.h>
-#include <windows.h>
-#include <mmsystem.h>
-#include <dsound.h>
-#include <GL/gl.h>
-#include <GL/glu.h>
-#elif defined(_arch_dreamcast)
-// Headers specific to the Sega Dreamcast (KallistiOS)
-#include <kos.h>
-#include <dc/sound/stream.h>
-#include <alloca.h>
-#if !DC_MUSIC_CDDA
-// Integer Vorbis decoder from kos-ports; libtremor doesn't install into the shared
-// kos-ports include dir, so Makefile.dc adds $(KOS_PORTS)/libtremor/inst/include.
-#include <sndoggvorbis.h>
-#endif
-#else
-// Headers specific to Linux / macOS
-#include <SDL.h>
-#include <SDL_syswm.h>
-#ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION // silence OpenGL deprecation warning on macOS
-#include <OpenGL/gl3.h>
-#else
-#include <GL/glew.h>
-#endif
-#endif
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/stat.h>
-#include <math.h>
-#include <time.h>
-
-
-#ifdef _MSC_VER
-#if _MSC_VER < 1900
-#define snprintf _snprintf
-#define for if(0); else for // prevent error C2374: multiple initialization in for loops
-#endif
-#define strncasecmp _strnicmp
-#define strcasecmp _stricmp
-#endif
-
-#define STB_VORBIS_HEADER_ONLY
-#include "stb_vorbis.c"
-
-#include "common.h"
-
-// Define compile-time guards to deal with differences across versions.
-#define PC
-//#define PS1
-
-#define FIX_BLACK_BAR_ON_THE_LEFT // Remove the 4-pixel-wide black bar on the left of the screen.
-
-#include "types.h"
-#include "proto.h"
-
-#include "data.c"
+#define DATA_IMPLEMENTATION // for data.c --> global variables will be defined in this translation unit
+#include "rayverse.h"
 
 #include "intrinsics.c"
 #include "mathutil.c"
@@ -76,6 +10,12 @@
 #include "win32_opengl.c"
 #include "win32_sound.c"
 #include "win32_main.c"
+#elif defined(_arch_dreamcast)
+// Source files specific to the Sega Dreamcast
+#include "dc_video.c"
+#include "dc_sound.c"
+#include "dc_vmu.c"
+#include "dc_main.c"
 #elif defined(_arch_dreamcast)
 // Source files specific to the Sega Dreamcast
 #include "dc_video.c"
@@ -111,6 +51,7 @@
 #include "blocs.c"
 #include "breakout.c"
 #include "cage.c"
+#include "cdrom.c"
 #include "clown.c"
 #include "collision.c"
 #include "compress.c"

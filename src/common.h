@@ -1,3 +1,6 @@
+#ifndef COMMON_H
+#define COMMON_H
+
 #ifndef __cplusplus
 // If we don't have access to C99, stdbool.h is not available and we need to supply 'bool' and 'inline'
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
@@ -16,7 +19,7 @@ typedef unsigned char bool;
 
 typedef int bool32;
 typedef unsigned char u8;
-typedef char s8;
+typedef signed char s8;
 typedef unsigned short u16;
 typedef short s16;
 typedef unsigned int u32;
@@ -58,16 +61,16 @@ typedef long long s64;
 #define PATH_SEP "/"
 #endif
 
-// Where to look for the game's data files and where to put save games.
-// On the Dreamcast, data files live on the disc (KOS mounts the CD filesystem at /cd)
-// and saves go to the VMU in slot A1.
+// Where to look for the game's data files. On the Dreamcast they live on the disc (KOS
+// mounts the CD filesystem at /cd) and saves go to the VMU in slot A1: DC_SAVE_DIR is the
+// default for CheminSauvegarde there (see init_arg), including the trailing separator.
 #ifdef _arch_dreamcast
 #define DATA_DIR "/cd/data"
-#define SAVE_DIR "/vmu/a1"
+#define DC_SAVE_DIR "/vmu/a1/"
 #else
 #define DATA_DIR "data"
-#define SAVE_DIR "."
 #endif
+#include <stdlib.h> // for abort()
 
 static inline void fatal_error(void) {
 	abort();
@@ -83,3 +86,5 @@ static inline void fatal_error(void) {
 
 #define ASSERT(expr) do { if(!((expr))) fatal_error(); } while (0)
 #define BREAKPOINT do { int _ = 5; } while (0)
+
+#endif //COMMON_H

@@ -103,11 +103,11 @@ void RAY_THROW_FIST(void) {
         poing_obj->speed_x = -poing.speed_x;
     }
     unk_1 = -40; /* tried applying pattern from fin_poing_follow */
-    poing.field_A = (poing.charge * 130 / 64) - (poing.speed_x * 3 + unk_1);
+    poing.charge_decrement = (poing.charge * 130 / 64) - (poing.speed_x * 3 + unk_1);
     unk_2 = ashl16(poing.charge, 8);
     poing.charge = unk_2;
-    poing.field_4 = unk_2;
-    poing.field_A = unk_2 * poing.speed_x / poing.field_A;
+    poing.initial_charge_q8 = unk_2;
+    poing.charge_decrement = unk_2 * poing.speed_x / poing.charge_decrement;
     poing_obj->y = ray_zdc_y + (ray_zdc_h >> 1) - ((poing_obj->offset_by + poing_obj->offset_hy) >> 1);
     poing.y_16 = ashl16(poing_obj->y, 4);
     CALC_FIST_POS();
@@ -118,7 +118,7 @@ void RAY_PREPARE_FIST(void) {
     if (get_eta(&ray)->flags & 2) {
         if (ray.main_etat == 2) {
             eta_t* eta = ray.eta[ray.main_etat];
-            u8 anim_speed = (ray.speed_y > 0) ? eta[2].anim_index : eta[0].anim_speed;
+            u8 anim_speed = (ray.speed_y > 0) ? eta[2].anim_speed : eta[0].anim_speed;
             eta[13].anim_speed = (eta[13].anim_speed & 0xF) | (anim_speed & 0xF0);
             poing.charge = 32;
             RAY_THROW_FIST();
@@ -220,10 +220,10 @@ void DO_POING(obj_t* obj) {
             obj->y = poing.y_16 >> 4;
             if (poing.charge > 0)
             {
-                if (poing.charge < poing.field_A)
+                if (poing.charge < poing.charge_decrement)
                     poing.charge = 0;
                 else
-                    poing.charge -= poing.field_A;
+                    poing.charge -= poing.charge_decrement;
 
                 if (poing.charge == 0)
                     fist_U_turn(false);
@@ -277,6 +277,13 @@ void DO_POING(obj_t* obj) {
         }
         else
         {
+            if (poing.is_boum && !poing.is_returning) {
+                /* PC switches to the impact-return animation here (PS1 does
+                   this in do_boum). Select its index immediately so DO_ANIM's
+                   RESET_IF_NEW does not discard fist_U_turn's frame 7. */
+                fist_U_turn(true);
+                obj->anim_index = get_eta(obj)->anim_index;
+            }
             poing.is_returning = true;
             if (obj->flags.flip_x)
                 obj->speed_x--;
@@ -309,6 +316,7 @@ void allocatePoingBoum(void) {
             calc_obj_pos(obj);
             obj->flags.alive = 1;
             obj->is_active = 1;
+            break;
         }
     }
 }

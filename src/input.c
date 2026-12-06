@@ -269,28 +269,143 @@ void update_pad_limits(s16* xmax, s16* xmin, s16* ymax, s16* ymin, s16* xcentre,
 }
 
 //4225C
-void sub_4225C(void) {
-    print_once("Not implemented: sub_4225C"); //stub
+void DemoUpdateRemainingPercent(void) {
+    print_once("Not implemented: DemoUpdateRemainingPercent"); //stub
 }
 
 //422C8
-void read_record(const char* filename) {
-    print_once("Not implemented: read_record"); //stub
+bool read_record(const char* filename, record_t* rec) {
+    if (!filename || !rec || !temp_mem_buf) {
+        return false;
+    }
+
+    FILE* file = open_data_file(filename, false);
+    if (!file) {
+        printf("FILE NOT FOUND: %s\n", filename);
+        return false;
+    }
+
+    bool loaded = false;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        long file_size = ftell(file);
+        if (file_size >= 2 && file_size <= 0x7fffffffL &&
+            (file_size & 1) == 0 && fseek(file, 0, SEEK_SET) == 0) {
+            u8* data = block_malloc(temp_mem_buf, (u32) file_size);
+            if (fread(data, 1, (size_t) file_size, file) == (size_t) file_size) {
+                rec->current_offset = 0;
+                rec->repeat_length = 0;
+                rec->repeat_index = 0;
+                rec->length = (s32) file_size;
+                rec->data = data;
+                rec->is_finished = 0;
+                loaded = true;
+            }
+        }
+    }
+    fclose(file);
+    return loaded;
 }
 
 //42328
-void load_record(void) {
-    print_once("Not implemented: load_record"); //stub
+bool load_record(record_t* rec) {
+    /*
+     * The PC developer path switches to text mode, asks for a name, appends
+     * ".REC", and defaults to DANY.REC.  The normal menu demos do not use it:
+     * they point directly into DemoRecord.  Keep the default-file path useful
+     * without reproducing a blocking DOS console prompt in the modern port.
+     */
+    return read_record("DANY.REC", rec);
 }
 
 //42408
 void sub_42408(u8 a1) {
-    print_once("Not implemented: sub_42408"); //stub
+    joy_buttonB2 = 0;
+    joy_buttonB1 = 0;
+    joy_buttonA1 = 0;
+
+    if (a1 & 0x01) {
+        joy_buttonA1 = 1;
+    }
+    if (a1 & 0x02) {
+        joy_buttonB1 = 1;
+    }
+
+    /* Both of the original middle bits feed the same logical A2 button. */
+    joy_buttonA2 = (a1 & 0x0c) != 0;
+    joy_rec_left = (a1 & 0x10) != 0;
+    joy_rec_right = (a1 & 0x20) != 0;
+    joy_rec_up = (a1 & 0x40) != 0;
+    joy_rec_down = (a1 & 0x80) != 0;
 }
 
 //42490
 void do_record(record_t* rec) {
-    print_once("Not implemented: do_record"); //stub
+    /* Preserve the physical-button snapshot used by the two extended tests. */
+    bux00 = joy_buttonA1;
+    bux01 = joy_buttonA2;
+    bux10 = joy_buttonB1;
+    bux11 = joy_buttonB2;
+
+    if (!rec || !rec->is_playing) {
+        return;
+    }
+
+    if (rec->current_offset == 0 && fee_obj_id == -1 && ModeDemo == 0) {
+        load_record(rec);
+    }
+
+    /* A stream is a sequence of [input mask, duration] byte pairs. */
+    if (!rec->data || rec->length < 2 || (rec->length & 1) != 0) {
+        rec->repeat_index = rec->repeat_length;
+        rec->is_playing = 0;
+        sub_42408(0);
+        if (ModeDemo == 1) {
+            ModeDemo = 2;
+            new_world = 1;
+            DO_FADE_OUT();
+        }
+        return;
+    }
+
+    if (rec->current_offset == 0) {
+        rec->repeat_index = 0;
+        rec->current_offset = 1;
+        rec->repeat_length = rec->data[1];
+        rec->is_finished = 0;
+        sub_42408(rec->data[0]);
+        return;
+    }
+
+    if (rec->current_offset < 1 || rec->current_offset >= rec->length) {
+        rec->repeat_index = rec->repeat_length;
+        rec->is_playing = 0;
+        sub_42408(0);
+        if (ModeDemo == 1) {
+            ModeDemo = 2;
+            new_world = 1;
+            DO_FADE_OUT();
+        }
+        return;
+    }
+
+    ++rec->repeat_index;
+    if (rec->repeat_index >= rec->repeat_length) {
+        if (rec->is_finished || rec->current_offset + 1 >= rec->length) {
+            rec->is_playing = 0;
+            if (ModeDemo == 1) {
+                ModeDemo = 2;
+                new_world = 1;
+                DO_FADE_OUT();
+            }
+        } else {
+            rec->current_offset += 2;
+            rec->repeat_index = 0;
+            rec->repeat_length = rec->data[rec->current_offset];
+        }
+    }
+
+    /* PC reapplies the current pair even on the tick that ends playback. */
+    sub_42408(rec->data[rec->current_offset - 1]);
 }
 
 //4259C
@@ -317,30 +432,30 @@ void PC_keyboard_interrupt_handler(u8 scancode) {
             PositionStageNameCalcule = 2;
         }
     }
-    if (byte_967CC != 0) {
-        if (byte_967CC <= 1) {
+    if (keyboard_pause_sequence_state != 0) {
+        if (keyboard_pause_sequence_state <= 1) {
             if (scancode == SC_CONTROL) {
-                byte_967CC = 2;
+                keyboard_pause_sequence_state = 2;
             } else {
-                byte_967CC = 0;
+                keyboard_pause_sequence_state = 0;
             }
-        } else if (byte_967CC == 2) {
+        } else if (keyboard_pause_sequence_state == 2) {
             if (scancode == SC_NUMLOCK && RaymanDansUneMapDuJeu) {
                 in_pause = !in_pause;
             }
-            byte_967CC = 0;
+            keyboard_pause_sequence_state = 0;
         } else {
-            byte_967CC = 0;
+            keyboard_pause_sequence_state = 0;
         }
-    } else if (scancode == 0xE0) {
-        byte_967CC = 1;
+    } else if (scancode == 0xE1) { // PC Pause make sequence: E1 1D 45.
+        keyboard_pause_sequence_state = 1;
     } else {
         v3 = 1;
     }
     if (v3) {
         Touche_Enfoncee[scancode & 0x7F] = (scancode & 0x80) ^ 0x80;
     }
-    print_once_dos("Not implemented: PC_keyboard_interrupt_handler"); //stub
+    // The host keyboard driver acknowledges the hardware interrupt.
 }
 
 //4270C
@@ -357,16 +472,26 @@ void RESET_ALL_TOUCHE(void) {
 
 //42734
 void Init_Clavier(void) {
-    print_once("Not implemented: Init_Clavier"); //stub
+    RESET_ALL_TOUCHE();
+    // DOS also installs INT 9. The native event loop already delivers scancodes.
 }
 
 //42774
 void Reset_Clavier(void) {
-    print_once("Not implemented: Reset_Clavier"); //stub
+    // DOS restores the saved INT 9 vector. Native keyboard input has no vector to restore.
 }
 
 //42790
 bool JoystickPresent(void) {
-    print_once("Not implemented: JoystickPresent");
-    return false; //stub
+    // Currently we expose keyboard input only. Mirror the PC no-gameport result, including when a DOS CFG selected pad polling.
+    // TODO: add controller support (using SDL / XInput on Windows?)
+    Main_Control = 0;
+    Mode_Pad = 0;
+    something_with_cfg_25_default_00_joy = 0;
+    Read_Input_Func = NULL;
+    joyx0 = joyy0 = 0;
+    joy_buttonA1 = joy_buttonA2 = joy_buttonB1 = joy_buttonB2 = 0;
+    bux00 = bux01 = bux10 = bux11 = 0;
+    joy_left_threshold = joy_right_threshold = joy_up_threshold = joy_down_threshold = 0;
+    return false;
 }

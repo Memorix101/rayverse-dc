@@ -18,7 +18,7 @@ void DO_GROS_MOTEUR_NORMAL(u8 need_update_display_map) {
             DO_MOTEUR2(); //TODO
         }
     }
-    get_luciole(); //TODO
+    get_luciole();
     if (need_update_display_map) {
         update_display_map(&BIG_MAP);
     }
@@ -54,19 +54,24 @@ void DO_MAIN_LOOP_PC_NORMAL(u8* a1) {
             DoPaletteSpecialPC(); //TODO
         }
         DO_SWAP_PALETTE();
-        if (fixon || fixontemp) {
-            if (Mode_Pad == 1 && Main_Control) {
-                Swap_And_Test_Joystick(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2);
-            } else {
-                Swap_To_Screen(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2); //TODO
+        // The DOS display copy is only needed with a separate destination surface.
+        if (DisplayBufferNormal) {
+            s32 left = 0, top = 0, right = SCREEN_WIDTH;
+            s32 bottom = MIN(Bloc_lim_H2, SCREEN_HEIGHT);
+            if (!fixon && !fixontemp) {
+                left = MAX(0, Bloc_lim_W1);
+                top = MAX(0, Bloc_lim_H1);
+                right = MIN(Bloc_lim_W2, SCREEN_WIDTH);
             }
-        } else {
-            // stub
-            // TODO: work out what is happening here
-            if (Mode_Pad == 1 && Main_Control) {
-                Swap_And_Test_Joystick(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2);
-            } else {
-                Swap_To_Screen(DrawBufferNormal, DisplayBufferNormal, 320, Bloc_lim_H2); //TODO
+            if (left < right && top < bottom) {
+                s32 offset = top * SCREEN_WIDTH + left;
+                u8* source = DrawBufferNormal + offset;
+                u8* dest = DisplayBufferNormal + offset;
+                if (Mode_Pad == 1 && Main_Control && Swap_And_Test_Joystick) {
+                    Swap_And_Test_Joystick(source, dest, right - left, bottom - top);
+                } else {
+                    Swap_To_Screen(source, dest, right - left, bottom - top);
+                }
             }
         }
 
@@ -85,11 +90,11 @@ void DO_MAIN_LOOP_PC_NORMAL(u8* a1) {
         if (need_timer) {
             clock_ticks();
         }
-        CLEAR_FIXE_LUCIOLE(); //TODO
+        CLEAR_FIXE_LUCIOLE();
 
         // Draw background
         if (BackgroundOn && FondAutorise == 1) {
-            Calcul_Deplacement_Bande(xmap, plan0_width, plan0_height);
+            CalCul_Deplacement_Bande(xmap, plan0_width, plan0_height);
             Display_Back_Screen(plan0_width, plan0_height, Bloc_lim_W1, Bloc_lim_H1, Bloc_lim_W2, Bloc_lim_H2);
         } else {
             memset(draw_buffer, 0, 320*200);
@@ -97,7 +102,7 @@ void DO_MAIN_LOOP_PC_NORMAL(u8* a1) {
 
         if (MapAvecPluieOuNeige) {
             flocon_clipping(Bloc_lim_H1, Bloc_lim_H2 - 6, Bloc_lim_W1, Bloc_lim_W2 - 4);
-            display_flocons_behind(); //TODO
+            display_flocons_behind();
         }
 
         DRAW_MAP(DrawBufferNormal, &BIG_MAP);
@@ -107,13 +112,11 @@ void DO_MAIN_LOOP_PC_NORMAL(u8* a1) {
         Display_Sprite_On_Front(plan0_width, plan0_height, Bloc_lim_W1, Bloc_lim_H1, Bloc_lim_W2, Bloc_lim_H2); //TODO
 
         if (MapAvecPluieOuNeige) {
-            display_flocons_before(); //TODO
+            display_flocons_before();
         }
 
-        Display_and_free_luciole(DrawBufferNormal); //TODO
-        clear_borders_Normal(DrawBufferNormal + Bloc_lim_W1 + (Bloc_lim_H1 << 8) - 4 + (Bloc_lim_H1 << 6),
-                             Bloc_lim_H2 - Bloc_lim_H1,
-                             Bloc_lim_W2 - Bloc_lim_W1 + 4); //TODO
+        Display_and_free_luciole(DrawBufferNormal);
+        clear_borders_Normal(DrawBufferNormal, Bloc_lim_W1, Bloc_lim_H1, Bloc_lim_W2, Bloc_lim_H2);
 
         if (is_fee) {
             DISPLAY_TEXT_FEE();
@@ -202,7 +205,35 @@ void DO_MAIN_LOOP_PC_X(void) {
 
 //17CB8
 void init_arg(s32 argc, char** argv) {
-    print_once("Not implemented: init_arg"); //stub
+    // An empty prefix is the portable equivalent of the DOS default ".\\".
+    CheminSauvegarde[0] = '\0';
+#ifdef _arch_dreamcast
+    // Saves and RAYMAN.CFG live on the VMU.
+    strcpy(CheminSauvegarde, DC_SAVE_DIR);
+#endif
+    for (s32 i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (strcasecmp(arg, "FREQ70") == 0) {
+            Frequence = 70;
+        } else if (strncasecmp(arg, "SAVE", 4) == 0) {
+            const char* equals = strchr(arg, '=');
+            if (!equals || !equals[1]) {
+                FatalError("Expected SAVE=directory.");
+            }
+            const char* path = equals + 1;
+            size_t length = strlen(path);
+            bool has_separator = path[length - 1] == '/' || path[length - 1] == PATH_SEP[0];
+            if (length >= sizeof(CheminSauvegarde) - (has_separator ? 0 : 1)) {
+                FatalError("SAVE directory path is too long.");
+            }
+            // DOS uppercases argv in place. Preserve case on native filesystems.
+            memcpy(CheminSauvegarde, path, length);
+            if (!has_separator) {
+                CheminSauvegarde[length++] = PATH_SEP[0];
+            }
+            CheminSauvegarde[length] = '\0';
+        }
+    }
 }
 
 //17DD8
@@ -214,7 +245,8 @@ void PrintDosInfo(void) {
 void InitMemoryVariable(void) {
     P486 = 0;
     ModeNormalAutorise = 1;
-    JumelleEffetAutorise = 0; // TODO: re-enable once implemented
+    /* The original enables the world-map binocular zoom in normal-memory mode. */
+    JumelleEffetAutorise = 1;
     CarteSonAutorisee = 1;
     SonLimite = 0;
     ToutSpriteAutorise = 1;
@@ -304,8 +336,8 @@ void PcMain(void) {
         set_default_Bloc_clipping();
         DO_NEW_MENUS();
 
-        if (!fin_de_rayman && !ModeDemo && Frequence == 70) {
-//			play_movie("intro.dat", 20);
+        if (!fin_de_rayman && !ModeDemo && Frequence != 70) {
+            playVideo(CheminSauvegarde, "intro.dat", 20);
         }
 
         while (!fin_du_jeu && status_bar.lives > -1 && new_world)  {
@@ -333,7 +365,7 @@ void PcMain(void) {
                 init_moustique();
                 InitPaletteSpecialPC(); //TODO
 
-                if (byte_CFA2A != 0) {
+                if (cdrom_launch_drive_matches != 0) {
                     fade_out(2, &rvb_plan3);
                 }
 

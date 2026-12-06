@@ -1,3 +1,5 @@
+#ifndef TYPES_H
+#define TYPES_H
 
 #define SCREEN_HEIGHT 200
 #define SCREEN_WIDTH 320
@@ -12,6 +14,8 @@ typedef struct rgb_t {
 } rgb_t;
 
 typedef struct rgb_palette_t {
+	// Game/asset units follow use_rgb8_palettes: RGB8 or PC DAC bytes.
+	// The presentation palette and movie decoder are always RGB8.
 	rgb_t colors[256];
 } rgb_palette_t;
 #pragma pack(pop)
@@ -64,20 +68,21 @@ typedef struct voice_t {
 
 typedef struct snd_t {
     u8* data;
-    s32 offset;
+    const u8* bank_data; // Owning sample bank, or NULL for vignette speech.
     s32 size;
     s32 sample_count;
-    // Loop points from the BNK sample header (field_8/field_C), in samples.
-    // loop_end == 0 means the sample doesn't loop; otherwise the mixer wraps
-    // from loop_end back to loop_start. (Some entries have loop_end == size,
-    // i.e. the whole sample loops.)
+    s32 loop_length;
     s32 loop_start;
     s32 loop_end;
     float position;
     float volume;
+    u8 pan;
     s32 sample_rate;
     u8 bytes_per_sample;
     u8 is_playing;
+    u8 is_looping;
+    u8 is_signed;
+    u8 is_stereo;
 } snd_t;
 
 typedef struct pile_snd_t {
@@ -99,7 +104,7 @@ typedef struct game_state_t {
 	bool initialized;
 	image_t draw_buffer; // draw_buffer
 	image_t prev_frame; // saved previous frame for CaptureVideo()
-    rgb_palette_t draw_palette;
+    rgb_palette_t draw_palette; // RGB8 output; never copy back into game palettes
 	game_sound_buffer_t sound_buffer;
 } game_state_t;
 
@@ -110,11 +115,13 @@ typedef struct win32_sound_output_t {
 	u32 samples_per_second;
 	u32 bytes_per_sample;
 	u32 secondary_buffer_size;
-	u32 running_sample_index;
-	u32 safety_bytes;
-	IDirectSound* dsound;
+	s64 play_frame;        // Unwrapped stereo PCM frame positions
+	s64 next_write_frame;
+	s64 cursor_clock;
+	u32 pending_frames;    // Mixed samples retained until DirectSound accepts them
+	IDirectSound* dsound; // NOTE: need to #include <mmsystem.h> and <dsound.h>
 	IDirectSoundBuffer* secondary_buffer;
-	bool is_valid;
+	bool playing;
 } win32_sound_output_t;
 #elif defined(_arch_dreamcast)
 typedef struct dc_sound_output_t {
@@ -135,10 +142,16 @@ typedef struct sdl_sound_output_t {
 #endif
 
 typedef struct ogg_t {
-	stb_vorbis* decoder;
+	stb_vorbis* decoder; // NOTE: need to #include "stb_vorbis.c" (preceded by #define STB_VORBIS_HEADER_ONLY for header-only)
 	mem_t* file;
 	u32 sample_count;
     bool looping;
+    u32 sample_rate;
+    // Streaming linear resampling for music that differs from the output rate.
+    u64 resample_position; // Source position in units of 1 / output sample rate.
+    u32 resample_buffer_start;
+    u32 resample_buffer_count;
+    s16 resample_buffer[2048]; // 1024 interleaved stereo frames, with one-frame carry.
 } ogg_t;
 
 
@@ -149,6 +162,10 @@ typedef struct win32_state_t {
     HWND window;
     HINSTANCE instance;
     HCURSOR cursor;
+    WNDCLASSA window_class;
+    s32 texture_width, texture_height;
+    s64 pacing_hz;
+    s64 pacing_remainder;
     win32_sound_output_t sound_output;
 } win32_state_t;
 #elif defined(_arch_dreamcast)
@@ -261,10 +278,10 @@ typedef struct {
 
 typedef struct poing_t {
 	s32 y_16; // Fixed-point y pos value?
-	u16 field_4;
+	u16 initial_charge_q8;
 	u16 speed_x;
 	u16 charge;
-	u16 field_A;
+	u16 charge_decrement;
 	u8 sub_etat; // Normal: 1,3,5, Gold: 8,10,12
 	u8 is_returning;
 	u8 is_active;
@@ -290,6 +307,20 @@ typedef struct sprite_t {
 	u8 color;
 	u8 flags;
 } sprite_t;
+
+typedef struct cb_brick_t {
+    s16 x, y;
+    s16 obj_id;
+    u8 type;
+    u8 padding;
+} cb_brick_t;
+
+typedef struct cb_collision_t {
+    s16 dx, dy;
+    u8 flip_x, flip_y;
+    u8 brick_index;
+    u8 padding;
+} cb_collision_t;
 
 typedef struct anim_layer_t {
 	u8 mirrored;
@@ -485,9 +516,12 @@ typedef struct big_map_t {
 #define BLOCK_SIZE 16
 
 typedef struct options_t {
-	s16 music_enabled;
-	s16 sound_volume;
-	s16 SizeScreen;
+    // PC menu scratch words are reused by each screen. These provisional
+    // aliases describe the graphics selection / video radio-button views;
+    // they share storage, not additional persistent configuration fields.
+    union { s16 music_enabled; s16 video_pci1; };
+    union { s16 sound_volume; s16 video_mode; s16 video_pci2; };
+    union { s16 SizeScreen; s16 video_vesa; };
 	s16 Frequence;
 	s16 fixon;
 	s16 BackgroundOn;
@@ -594,6 +628,15 @@ typedef struct display_item_t {
     s8 color;
 } display_item_t;
 
+typedef struct credit_t {
+    const char* text;
+    s16 x_pos;
+    s16 y_pos;
+    u8 font_size;
+    u8 command;
+    s8 color;
+} credit_t;
+
 
 typedef struct obj_procs_t {
     void (*command)(obj_t* obj);
@@ -622,32 +665,32 @@ typedef struct vitraux_info_t {
 typedef struct bnk_header_t {
     s32 offset;
     s32 size;
-    s32 field_8;
-    s32 field_C;
+    s32 loop_start;
+    s32 loop_length;
 } bnk_header_t;
 
 typedef struct bande_t {
-    s16 length;
-    s16 offset;
-    s16 field_4;
-    s16 field_6;
-    u8 field_8;
-    u8 field_9;
+    s16 length; // Band thickness in pixels. Zero selects foreground sprites.
+    s16 offset; // Starting row or column in the background.
+    s16 scroll_mode; // 0: camera, 1/2: drift forward/backward, 4/5: camera plus drift.
+    s16 scroll_offset; // Pixel offset along the scroll axis.
+    u8 camera_divisor;
+    u8 drift_step_16; // Sixteenths of a pixel per update.
     //u8 field_A_align;
     //u8 field_B_align;
     u8* source_buffer_pos;
     u8* draw_buffer_pos;
-    s16 field_14;
+    s16 drift_phase_16; // Wrapped drift position in sixteenths of a pixel.
     //s16 field_16_align;
 } bande_t;
 
 typedef struct def_bande_t {
     s16 length;
-    u8 field_2;
+    u8 camera_divisor;
     //u8 field_3_align;
-    u8 field_4;
+    u8 drift_step_16;
     //u8 field_5_align;
-    u8 field_6;
+    u8 scroll_mode;
     //u8 field_7_align;
 } def_bande_t;
 
@@ -659,9 +702,9 @@ typedef struct def_sprite_t {
 } def_sprite_t;
 
 typedef struct flocon_t {
-    s16 field_0;
-    s16 field_2;
-    s16 field_4;
+    s16 x_unprojected;
+    s16 y_unprojected;
+    s16 projection_depth;
     u8 field_6;
     u8 field_7;
 } flocon_t;
@@ -1703,9 +1746,11 @@ enum dos_scancode_enum {
 
 typedef void (draw_func_t)(s32 x, s32 sprite_field_A, s32 y, vec2b_t size, u8* draw_buf, u8* image_data);
 typedef void (fplot_func_t)(u8* buffer, s32 x, s32 y, u8 color);
+typedef void (weather_draw_func_t)(s32 x, s32 y, u8* buffer);
 typedef s16 (scene_func_t)(u32 a1);
 typedef s16 (synchro_loop_palette_func_t)(void);
 typedef s32 (calcbloc_func_t)(s32 a1, s32 a2);
 typedef s32 (swap_func_t)(u8* source_buf, u8* dest_buf, s32 width, s32 height);
 typedef void (void_func_t)(void);
 
+#endif //TYPES_H

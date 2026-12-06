@@ -1035,7 +1035,8 @@ void do_boum(void) {
     allocatePoingBoum();
     poing.is_boum = true;
     if (!poing.is_returning) {
-        poing.is_returning = true;
+        // PC defers the return flag/animation to DO_POING's next zero-speed tick.
+        // PS1 performs that transition here instead.
         poing.charge = 0;
         poing_obj->speed_x = 0;
     }
@@ -1088,8 +1089,21 @@ void DoPoingCollisionDefault(obj_t* obj, s16 sprite) {
 }
 
 //2D85C
-void COLL_BOX_ALL_SPRITES(s16 a1, s16 a2, s16 a3, s16 a4, obj_t* obj) {
-    print_once("Not implemented: COLL_BOX_ALL_SPRITES"); //stub
+s32 COLL_BOX_ALL_SPRITES(s16 x, s16 y, s16 w, s16 h, obj_t* obj) {
+    s16 spr_x;
+    s16 spr_y;
+    s16 spr_w;
+    s16 spr_h;
+    s32 layers_count = obj->animations[obj->anim_index].layers_per_frame & 0x3FFF;
+
+    for (s32 i = 0; i < layers_count; i++) {
+        GET_SPRITE_POS(obj, (s16)i, &spr_x, &spr_y, &spr_w, &spr_h);
+        if (inter_box(x, y, w, h, spr_x, spr_y, spr_w, spr_h)) {
+            return i;
+        }
+    }
+
+    return -1;
 }
 
 //2D914
@@ -1842,7 +1856,7 @@ void DO_MOVING_PLATFORM_COMMAND(obj_t* obj) {
 //2F378
 void DoPTGRAPPINPoingCollision(obj_t* obj, s16 sprite) {
     if (RayEvts.grap && ray_mode != MODE_3_MORT_DE_RAYMAN) {
-        if (Abs((ray.y + ray.offset_by) - obj->y + obj->offset_by) < 250) {
+        if (Abs((ray.y + ray.offset_by) - (obj->y + obj->offset_by)) < 250) {
             SET_RAY_BALANCE();
             id_obj_grapped = obj->id;
             s16 angle = ANGLE_RAYMAN(obj);
@@ -2150,7 +2164,7 @@ void DO_ROLL_EYES(obj_t* obj) {
             obj->iframes_timer = 60;
             if (
                     (temp_a0_3 >= -0x33) && (temp_s2 >= -0x23) &&
-                    (temp_a0_3 < 0x131) && (temp_s2 < 0xEB)
+                    (temp_a0_3 < 0x131) && (temp_s2 < SCREEN_HEIGHT - 5)
                     )
             {
                 DO_REDEYE_FIRE(obj->x, obj->y, fire_par_3);
@@ -2713,7 +2727,7 @@ void doBlackRaymanCommand(obj_t* br_obj) {
 }
 
 //30BE4
-void doBlKRayRaymanCollision(obj_t* obj) {
+void DoBlKRayRaymanCollision(obj_t* obj) {
     if (ray_stack_is_full == 1) {
         ray.hit_points = 0;
     }

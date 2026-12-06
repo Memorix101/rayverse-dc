@@ -12,33 +12,48 @@ u8 snd_sqrt_table[128] = {
 };
 
 
+// Portable music-file lookup, shared by numbered CD tracks and movie overrides.
+static ogg_t open_music_vorbis(const char* basename, bool looping) {
+    ogg_t result = {0};
+    char filename[512];
+    snprintf(filename, sizeof(filename), "Music/%s", basename);
+    mem_t* mem = read_entire_file(filename, false);
+    if (!mem) {
+        // GOG Rayman Forever may keep Music one directory above the game data.
+        snprintf(filename, sizeof(filename), "../Music/%s", basename);
+        mem = read_entire_file(filename, false);
+    }
+    if (!mem) {
+        // Also accept *.ogg files in the base data folder
+        mem = read_entire_file(basename, false);
+    }
+    if (mem) {
+        int error = 0;
+        stb_vorbis* decoder = stb_vorbis_open_memory(mem->data, mem->len, &error, NULL);
+        if (!decoder) {
+            free(mem);
+        } else {
+            result.decoder = decoder;
+            result.file = mem;
+            result.sample_count = stb_vorbis_stream_length_in_samples(decoder);
+            result.sample_rate = stb_vorbis_get_info(decoder).sample_rate;
+            result.looping = looping;
+            if (!result.sample_count || !result.sample_rate) {
+                stop_ogg(&result);
+            }
+        }
+    }
+    return result;
+}
+
 ogg_t open_cd_vorbis(s32 track_number, bool looping) {
-	ogg_t result = {0};
-	if (track_number >= 2 && track_number <= 20) {
-		char filename[512];
-		snprintf(filename, sizeof(filename), "Music/rayman%02d.ogg", track_number);
-		mem_t* mem = read_entire_file(filename, false);
-		if (!mem) {
-			// Try to find a Music directory one level up (for GOG Rayman Forever version)
-			snprintf(filename, sizeof(filename), "../Music/rayman%02d.ogg", track_number);
-			mem = read_entire_file(filename, false);
-		}
-		if (mem) {
-			int error = 0;
-			stb_vorbis* decoder = stb_vorbis_open_memory(mem->data, mem->len, &error, NULL);
-			if (!decoder) {
-				free(mem);
-				return result; // TODO: failure condition
-			} else {
-				result.decoder = decoder;
-				result.file = mem;
-				result.sample_count = stb_vorbis_stream_length_in_samples(decoder);
-                result.looping = looping;
-				return result;
-			}
-		}
-	}
-	return result;
+    if (track_number >= 2 && track_number <= 21) {
+        char basename[32];
+        snprintf(basename, sizeof(basename), "rayman%02d.ogg", track_number);
+        return open_music_vorbis(basename, looping);
+    }
+    ogg_t result = {0};
+    return result;
 }
 
 void stop_ogg(ogg_t* ogg) {
@@ -52,38 +67,141 @@ void stop_ogg(ogg_t* ogg) {
 	}
 }
 
-void play_cd_track(s32 track_number, bool looping) {
+// 2A654 issues PLAY AUDIO for the track's TOC start and frame count.
+static bool start_cd_track(s32 track_number, bool looping) {
 #ifdef _arch_dreamcast
 	// Tremor thread or GD-ROM CDDA, depending on DC_MUSIC_CDDA (see dc_sound.c).
+	// The stb_vorbis path below is not used on the Dreamcast.
 	dc_music_play(track_number, looping);
 	is_ogg_playing = true;
-	MusicCdActive = true;
-#else
+	return true;
+#endif
 	stop_ogg(&ogg_cd_track);
 	ogg_cd_track = open_cd_vorbis(track_number, looping);
-	is_ogg_playing = true;
-	MusicCdActive = true;
+	is_ogg_playing = ogg_cd_track.decoder != NULL;
+	return is_ogg_playing;
+}
+
+bool play_cd_track(s32 track_number, bool looping) {
+    CdromStopSelectedDrive();
+    return start_cd_track(track_number, looping);
+}
+
+void play_movie_music(const char* movie_filename, s32 cd_track) {
+    // Rayverse extension: later PC/GOG releases omit the original movie CD
+    // audio. Prefer explicit movie tracks without remapping normal CD playback.
+    const char* basename = NULL;
+    if (strcasecmp(movie_filename, "intro.dat") == 0) {
+        basename = "intro.ogg";
+    } else if (strcasecmp(movie_filename, "conclu.dat") == 0) {
+        basename = "conclu.ogg";
+    }
+#ifdef _arch_dreamcast
+    basename = NULL; // no stb_vorbis music on the Dreamcast, use the numbered track
 #endif
+    if (basename) {
+        ogg_t movie_track = open_music_vorbis(basename, false);
+        if (movie_track.decoder) {
+            stop_ogg(&ogg_cd_track);
+            ogg_cd_track = movie_track;
+            is_ogg_playing = true;
+            return;
+        }
+    }
+    // Missing or undecodable overrides retain the original numbered lookup.
+    if (cd_track > 0) {
+        play_cd_track(cd_track, false);
+    }
 }
 
 //float volume = 0.5f;
 
-void play_ogg(game_sound_buffer_t* sound_buffer, ogg_t* ogg) {
-	s32 samples_requested = sound_buffer->sample_count;
-	s32 samples_filled = stb_vorbis_get_samples_short_interleaved(ogg->decoder, 2, sound_buffer->samples, samples_requested * 2);
-	if (samples_filled < samples_requested) {
-		s32 bytes_per_sample = sizeof(short) * 2;
-		s32 bytes_filled = samples_filled * bytes_per_sample;
-		s32 remaining_bytes = (samples_requested - samples_filled) * bytes_per_sample;
-		memset(sound_buffer->samples + bytes_filled, 0, remaining_bytes);
-		if (samples_filled == 0) {
-            stb_vorbis_seek_start(ogg->decoder); // loop track (rewind to start)
-            SetCompteurTrameAudio();
-            if (!ogg->looping) {
-                is_ogg_playing = false;
+static void rewind_ogg_resampler(ogg_t* ogg) {
+    stb_vorbis_seek_start(ogg->decoder);
+    ogg->resample_buffer_start = 0;
+    ogg->resample_buffer_count = 0;
+}
+
+static void play_ogg_resampled(game_sound_buffer_t* sound_buffer, ogg_t* ogg) {
+    const u32 output_rate = sound_buffer->samples_per_second;
+    const u64 end_position = (u64)ogg->sample_count * output_rate;
+    u32 output_index = 0;
+    if (output_rate == 0 || ogg->sample_rate == 0 || end_position == 0) {
+        is_ogg_playing = false;
+    } else {
+        for (; output_index < sound_buffer->sample_count; ++output_index) {
+            if (ogg->resample_position >= end_position) {
+                ogg->resample_position %= end_position;
+                rewind_ogg_resampler(ogg);
+                SetCompteurTrameAudio();
+                if (!ogg->looping) {
+                    ogg->resample_position = 0;
+                    is_ogg_playing = false;
+                    break;
+                }
             }
-		}
-	}
+            u32 source_index = (u32)(ogg->resample_position / output_rate);
+            u32 next_index = MIN(source_index + 1, ogg->sample_count - 1);
+            while (next_index >= ogg->resample_buffer_start + ogg->resample_buffer_count) {
+                // Preserve the boundary sample for interpolation across decode blocks.
+                u32 carry = ogg->resample_buffer_count != 0;
+                if (carry) {
+                    u32 last = ogg->resample_buffer_count - 1;
+                    ogg->resample_buffer[0] = ogg->resample_buffer[2 * last];
+                    ogg->resample_buffer[1] = ogg->resample_buffer[2 * last + 1];
+                    ogg->resample_buffer_start += last;
+                }
+                s32 frames = stb_vorbis_get_samples_short_interleaved(ogg->decoder, 2,
+                        ogg->resample_buffer + 2 * carry,
+                        COUNT(ogg->resample_buffer) - 2 * carry);
+                ogg->resample_buffer_count = carry + frames;
+                if (frames == 0) {
+                    // An unexpectedly truncated stream must not spin in the refill loop.
+                    is_ogg_playing = false;
+                    goto silence_tail;
+                }
+            }
+            u32 index = source_index - ogg->resample_buffer_start;
+            u32 next = next_index - ogg->resample_buffer_start;
+            u32 fraction = (u32)(ogg->resample_position % output_rate);
+            for (u32 channel = 0; channel < 2; ++channel) {
+                s32 a = ogg->resample_buffer[2 * index + channel];
+                s32 b = ogg->resample_buffer[2 * next + channel];
+                sound_buffer->samples[2 * output_index + channel] =
+                        (s16)(a + (s64)(b - a) * fraction / output_rate);
+            }
+            ogg->resample_position += ogg->sample_rate;
+        }
+    }
+silence_tail:
+    memset(sound_buffer->samples + 2 * output_index, 0,
+           (sound_buffer->sample_count - output_index) * 2 * sizeof(s16));
+}
+
+void play_ogg(game_sound_buffer_t* sound_buffer, ogg_t* ogg) {
+    if (ogg->sample_rate != (u32)sound_buffer->samples_per_second) {
+        play_ogg_resampled(sound_buffer, ogg);
+        return;
+    }
+    s32 filled = 0;
+    bool rewound = false;
+    while (filled < sound_buffer->sample_count) {
+        s32 remaining = sound_buffer->sample_count - filled;
+        s32 frames = stb_vorbis_get_samples_short_interleaved(ogg->decoder, 2,
+                sound_buffer->samples + 2 * filled, 2 * remaining);
+        filled += frames;
+        if (frames == remaining) {
+            break;
+        }
+        SetCompteurTrameAudio();
+        if (!ogg->looping || (rewound && frames == 0) || !stb_vorbis_seek_start(ogg->decoder)) {
+            is_ogg_playing = false;
+            memset(sound_buffer->samples + 2 * filled, 0,
+                   (sound_buffer->sample_count - filled) * 2 * sizeof(s16));
+            break;
+        }
+        rewound = true;
+    }
 }
 
 float t_pitch_sine;
@@ -133,14 +251,17 @@ s16 play_digi_snd(snd_t* snd) {
     return -1;
 }
 
-void lock_audio(void) {
-    print_once("Not implemented: lock_audio");
-    //stub // TODO: prevent reading after sound banks have been freed (need to acquire a lock!)
-}
+static s32 get_digi_sample(snd_t* voice, s32 frame_index, s32 channel_index) {
+    s32 channel_count = voice->is_stereo ? 2 : 1;
+    s32 sample_index = frame_index * channel_count + channel_index;
+    u8* sample = voice->data + sample_index * voice->bytes_per_sample;
 
-void unlock_audio(void) {
-    print_once("Not implemented: unlock_audio");
-    //stub // TODO: prevent reading after sound banks have been freed (need to acquire a lock!)
+    if (voice->bytes_per_sample == 2) {
+        u16 raw_sample = (u16)sample[0] | ((u16)sample[1] << 8);
+        return voice->is_signed ? (s32)(s16)raw_sample : (s32)raw_sample - 32768;
+    }
+
+    return voice->is_signed ? (s32)(s8)sample[0] * 256 : ((s32)sample[0] - 128) * 256;
 }
 
 void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
@@ -155,9 +276,7 @@ void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
 		}
 	}
 
-    // Play digi sounds
-    lock_audio();
-
+    // DirectSound and queued SDL audio both pull this mix on the game thread.
     // We need to resample the sound's sample rate (which may also vary depending on pitch shifting) to the output rate.
     const float output_sample_rate = 44100.0f;
     for (s32 i = 0; i < COUNT(digi_voices); ++i) {
@@ -173,59 +292,52 @@ void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
         // Get a pointer to the start of the output buffer for this frame
         s16* dest = output_buffer->samples;
 
-        // The BNK sample header may define a loop window [loop_start, loop_end).
-        // We stop reading one sample early (interpolation needs source_index + 1).
-        s32 end_index = voice->sample_count;
-        bool looping = (voice->loop_end > 0 && voice->loop_end <= voice->sample_count &&
-                        voice->loop_end - 1 > voice->loop_start);
-        if (looping && voice->loop_end < end_index) {
-            end_index = voice->loop_end;
-        }
-
         // Loop through the number of samples we need to generate for this frame
         for (s32 j = 0; j < output_buffer->sample_count; ++j) {
 
             // 1. Find the current position and check boundaries
             s32 source_index = (s32)voice->position;
 
-            // Reaching the end either wraps back to the loop start or stops the voice.
+            // Stop if we've read past the end of the source data.
             // We need source_index and source_index + 1 for interpolation, so we check against size - 1.
-            if (source_index >= end_index - 1) {
-                if (looping) {
-                    do {
-                        voice->position -= (float)(end_index - 1 - voice->loop_start);
-                    } while (voice->position >= (float)(end_index - 1));
-                    if (voice->position < 0.0f) {
-                        voice->position = (float)voice->loop_start;
-                    }
-                    source_index = (s32)voice->position;
+            if (source_index >= voice->sample_count - 1) {
+                if (voice->is_looping && voice->loop_start >= 0 && voice->loop_start < voice->loop_end && voice->loop_end <= voice->sample_count) {
+                    voice->position = (float)voice->loop_start;
+                    source_index = voice->loop_start;
                 } else {
                     voice->is_playing = false;
+                    voice_table[i].obj = -2;
+                    voice_table[i].snd = -1;
+                    voice_is_working[i] = 0;
                     break; // Stop processing this voice for this frame
                 }
             }
 
             // 2. Get samples for interpolation
-            // Convert 8-bit unsigned samples to a signed range (-128 to 127)
-            s32 s1 = (s32)voice->data[source_index] - 128;
-            s32 s2 = (s32)voice->data[source_index + 1] - 128;
+            s32 left_s1 = get_digi_sample(voice, source_index, 0);
+            s32 left_s2 = get_digi_sample(voice, source_index + 1, 0);
+            s32 right_s1 = voice->is_stereo ? get_digi_sample(voice, source_index, 1) : left_s1;
+            s32 right_s2 = voice->is_stereo ? get_digi_sample(voice, source_index + 1, 1) : left_s2;
 
             // 3. Perform Linear Interpolation
             // Find the fractional part of our position, which is our interpolation factor 't'
             float t = voice->position - (float)source_index;
 
             // Interpolate between the two samples
-            float interpolated_sample = (1.0f - t) * (float)s1 + t * (float)s2;
+            float interpolated_sample_l = (1.0f - t) * (float)left_s1 + t * (float)left_s2;
+            float interpolated_sample_r = (1.0f - t) * (float)right_s1 + t * (float)right_s2;
 
             // 4. Scale to 16-bit and apply volume
-            // Scale from the -128 to 127 range to the -32768 to 32767 range
-            // Also, apply the volume for this voice
-            s32 dest_sample = (s32)(interpolated_sample * 256.0f * voice->volume);
+            s32 pan = MIN(127, MAX(0, voice->pan));
+            float left_gain = (float)snd_sqrt_table[127 - pan] / 256.0f;
+            float right_gain = (float)snd_sqrt_table[pan] / 256.0f;
+            s32 dest_sample_l = (s32)(interpolated_sample_l * voice->volume * left_gain);
+            s32 dest_sample_r = (s32)(interpolated_sample_r * voice->volume * right_gain);
 
             // 5. Mix into the output buffer (mono to stereo)
             // Add the new sample to the existing data in the buffer
-            s32 mixed_l = dest[0] + dest_sample;
-            s32 mixed_r = dest[1] + dest_sample;
+            s32 mixed_l = dest[0] + dest_sample_l;
+            s32 mixed_r = dest[1] + dest_sample_r;
 
             // Clamp the values to prevent 16-bit integer overflow (clipping)
             dest[0] = (s16)MIN(32767, MAX(-32768, mixed_l));
@@ -236,7 +348,6 @@ void game_get_sound_samples(game_sound_buffer_t* output_buffer) {
             voice->position += step;
         }
     }
-    unlock_audio();
 }
 
 //71C00
@@ -254,7 +365,11 @@ void stop_all_snd(void) {
     if (CarteSonAutorisee) {
         for (s32 i = 0; i < COUNT(voice_table); ++i) {
             KeyOff(i, 0, 0, 0, 0);
+            voice_table[i].obj = -2;
+            voice_table[i].snd = -1;
+            voice_is_working[i] = 0;
         }
+        pt_pile_snd = 0;
     }
 }
 
@@ -367,13 +482,14 @@ s32 get_pile_obj(s16 obj_id) {
 
 //71EF4
 s32 get_voice_obj(s32 obj_id) {
-    // NOTE: fixed a decompilation bug where cur_voice was never advanced,
-    // so only slot 0 was ever checked (cf. FUN_80166724 in the PS1 decomp)
     voice_t* cur_voice = voice_table;
     s32 index = 0;
-    while (index < COUNT(voice_table) && cur_voice->obj != obj_id) {
-        ++cur_voice;
-        ++index;
+
+    if (voice_table[0].obj != obj_id) {
+        do {
+            ++index;
+            ++cur_voice;
+        } while (index < COUNT(voice_table) && cur_voice->obj != obj_id);
     }
     if (index == COUNT(voice_table)) {
         return -1;
@@ -386,9 +502,12 @@ s32 get_voice_obj(s32 obj_id) {
 s32 get_voice_snd(s32 snd) {
     voice_t* cur_voice = voice_table;
     s32 index = 0;
-    while (index < COUNT(voice_table) && cur_voice->snd != snd) {
-        ++cur_voice;
-        ++index;
+
+    if (voice_table[0].snd != snd) {
+        do {
+            ++index;
+            ++cur_voice;
+        } while (index < COUNT(voice_table) && cur_voice->snd != snd);
     }
     if (index == COUNT(voice_table)) {
         return -1;
@@ -404,7 +523,7 @@ s32 get_voice_obj_snd(s16 obj_id, s16 snd) {
     s32 index = 0;
     // NOTE: there is a conditional here, but the branches are identical?
     // if (snd = 48) { ... } else { ... }
-    while ((voice->snd != snd || voice->obj != obj_id) && index < COUNT(voice_table)) {
+    while (index < COUNT(voice_table) && (voice->snd != snd || voice->obj != obj_id)) {
         ++index;
         ++voice;
     }
@@ -448,13 +567,14 @@ void nettoie_pile_snd(void) {
 
 //721C4
 void erase_voice_table(s32 obj_id) {
-    // NOTE: fixed a decompilation bug where cur_voice was never advanced,
-    // so only slot 0 was ever erased
     voice_t* cur_voice = voice_table;
     s32 result = 0;
-    while (result < COUNT(voice_table) && cur_voice->obj != obj_id) {
-        ++cur_voice;
-        ++result;
+
+    if (voice_table[0].obj != obj_id) {
+        do {
+            ++result;
+            ++cur_voice;
+        } while (result < COUNT(voice_table) && cur_voice->obj != obj_id);
     }
     if (result != COUNT(voice_table)) {
         cur_voice->obj = -2;
@@ -470,6 +590,7 @@ u8 snd_in_pile_snd(s16 snd) {
         if (pile_snd[0].snd != snd) {
             do {
                 ++index;
+                ++pile;
             } while (index < pt_pile_snd && pile->snd != snd);
         }
         return pt_pile_snd != index;
@@ -499,8 +620,10 @@ void PlaySnd(s16 snd, s16 obj_id) {
             indice_ray_wait = 0;
         }
         s16 sound_to_interrupt = last_snd(obj_id);
+        // manage_snd() uses -1 after clearing a managed voice.
+        u8 previous_flags = sound_to_interrupt >= 0 ? sound_table[sound_to_interrupt] : 0;
 //        printf("playing sound %d: want to interrupt sound %d for obj %d\n", sound_id, sound_to_interrupt, obj_id);
-        if (sound_to_interrupt != snd && (sound_table[sound_to_interrupt] & 8) != 0) {
+        if (sound_to_interrupt != snd && (previous_flags & 8) != 0) {
             erase_pile_snd(obj_id);
             s16 voice_id = get_voice_obj_snd(obj_id, sound_to_interrupt);
             if (voice_id >= 0) {
@@ -515,7 +638,7 @@ void PlaySnd(s16 snd, s16 obj_id) {
 
         u8 pan_snd = 0;
         u8 vol_snd = 0;
-        if (!dans_la_map_monde && snd != 0 && (snd != sound_to_interrupt || (sound_table[sound_to_interrupt] & 4) != 0)) {
+        if (!dans_la_map_monde && snd != 0 && (snd != sound_to_interrupt || (previous_flags & 4) != 0)) {
             if (obj_id == -1 || (obj_id == rayman_obj_id && rayman_obj_id != -1)) {
                 pan_snd = get_pan_snd(&ray);
                 vol_snd = 127;
@@ -527,159 +650,187 @@ void PlaySnd(s16 snd, s16 obj_id) {
                     vol_snd = 127;
                 }
             }
-        }
 
-        s16 prog = hard_sound_table[snd].prog;
-        u8 tone = hard_sound_table[snd].tone;
-        u8 note = hard_sound_table[snd].note;
+            s16 prog = hard_sound_table[snd].prog;
+            u8 tone = hard_sound_table[snd].tone;
+            u8 note = hard_sound_table[snd].note;
 
-        switch(snd) {
-            case 53:
-                if (level.objects[obj_id].type != TYPE_238_POING_FEE) {
-                    prog = hard_sound_table[53].prog;
-                    tone = hard_sound_table[53].tone;
-                    note = hard_sound_table[53].note;
-                } else {
-                    note = hard_sound_table[0].note;
-                }
-                break;
-            case 47:
-                if (num_world != 5) {
-                    prog = hard_sound_table[47].prog;
-                    tone = hard_sound_table[47].tone;
-                    note = hard_sound_table[47].note;
-                } else {
-                    prog = hard_sound_table[170].prog;
-                    tone = hard_sound_table[170].tone;
-                    note = hard_sound_table[170].note;
-                }
-                break;
-            case 15:
-                ++indice_ray_wait;
-                if (indice_ray_wait > 2) {
-                    indice_ray_wait = 0;
-                    prog = hard_sound_table[15].prog;
-                    tone = hard_sound_table[15].tone;
-                    note = hard_sound_table[15].note;
-                }
-                erase_pile_snd(-1);
-                break;
-            case 80:
-                ++indice_trz_wait;
-                if (indice_trz_wait > 1) {
-                    prog = hard_sound_table[80].prog;
-                    tone = hard_sound_table[80].tone;
-                    note = hard_sound_table[80].note;
-                    indice_trz_wait = 0;
-                }
-                break;
-            case 14:
-                prog = hard_sound_table[14].prog;
-                tone = hard_sound_table[14].tone;
-                note = hard_sound_table[14].note + not_snd_wiz[level.objects[obj_id].sub_etat - 24]; // ting note depends on the sub_etat
-                break;
-            case 19:
-                prog = hard_sound_table[19].prog;
-                tone = hard_sound_table[19].tone;
-                note = hard_sound_table[19].note;
-                break;
-            case 245:
-                prog = hard_sound_table[245].prog;
-                tone = hard_sound_table[245].tone;
-                note = hard_sound_table[245].note;
-                break;
-            // It seems these are PS1 only:
-            /*case 55:
-                prog = -1;
-                if ((s16) PS1_SongIsPlaying(0xc) == 0)
-                {
-                    PS1_PlaySnd(0xc, 0);
-                }
-                break;
-            case 57:
-                prog = -1;
-                PS1_StopPlayingSnd(0xc);
-                break;
-            case 103:
-                prog = -1;
-                if (SsIsEos(PS1_SepInfos[22].access_num, PS1_SepInfos[22].seq_num) == 0)
-                {
-                    PS1_PlaySnd(0x16, 0);
-                    D_801CEFCC = true;
-                    D_801CEFCE = obj_id;
-                }
-                break;*/
-            default:
-                prog = hard_sound_table[snd].prog;
-                tone = hard_sound_table[snd].tone;
-                note = hard_sound_table[snd].note;
-                break;
-        }
-
-        if (prog != -1 && prog != 255) {
-            erase_pile_snd(obj_id);
-            s32 voll = vol_l(Volume_Snd * vol_snd * hard_sound_table[snd].volume >> 14, pan_snd); // NOTE: has no effect?
-            s32 volr = vol_r(Volume_Snd * vol_snd * hard_sound_table[snd].volume >> 14, pan_snd); // NOTE: has no effect?
-
-            if (frame_snd[snd] == 0) {
-                // NOTE: the PS1 version implements left/right directional sound here, using SsUtKeyOn
-                s32 voice_id = KeyOn(bank_to_use[snd], prog, tone, note, Volume_Snd * vol_snd * hard_sound_table[snd].volume >> 14, pan_snd);
-                if (voice_id != -1) {
-                    erase_voice_table(obj_id);
-                    voice_table[voice_id].obj = obj_id;
-                    voice_table[voice_id].vol = vol_snd;
-                    voice_table[voice_id].pan = pan_snd;
-                    voice_table[voice_id].snd = snd;
-                    if ((sound_table[snd] & 0x10) != 0) {
-                        voice_is_working[voice_id] = true;
+            switch(snd) {
+                case 53:
+                    if (level.objects[obj_id].type != TYPE_238_POING_FEE) {
+                        prog = hard_sound_table[53].prog;
+                        tone = hard_sound_table[53].tone;
+                        note = hard_sound_table[53].note;
+                    } else {
+                        note = hard_sound_table[0].note;
                     }
-                }
-            } else {
-                // Deferred sound: it gets queued here and fired later by setvol() once
-                // end_time comes up (this was the previously unknown emission path; the
-                // temporary immediate KeyOn workaround made these sounds play twice).
-                nettoie_pile_snd();
-                erase_pile_snd(obj_id);
-                pile_snd[pt_pile_snd].obj = obj_id;
-                pile_snd[pt_pile_snd].snd = snd;
-                pile_snd[pt_pile_snd].prog = prog;
-                pile_snd[pt_pile_snd].tone = tone;
-                pile_snd[pt_pile_snd].note = note;
-                pile_snd[pt_pile_snd].vol = hard_sound_table[snd].volume;
-                pile_snd[pt_pile_snd].field_C = vol_snd;
-                pile_snd[pt_pile_snd].pan = pan_snd;
-                pile_snd[pt_pile_snd].end_time = frame_snd[snd] + map_time;
-                if (snd_bis[snd] != 0) {
-                    pile_snd[pt_pile_snd].field_14 = 1;
-                } else {
-                    pile_snd[pt_pile_snd].field_14 = 0;
-                }
-                if (pt_pile_snd < 9) {
-                    ++pt_pile_snd;
-                }
-            }
-            if ((snd == 203 || snd == 237 || snd == 209 || snd == 225 || snd == 236) && (dead_time == 64 || dead_time == 128)) {
-                start_cd_bbdead();
-            }
-            for (s32 i = 0; i < 20; ++i) {
-                if (stk_obj[i] == obj_id || stk_obj[i] == -2) {
-                    stk_obj[i] = obj_id;
-                    stk_snd[i] = snd;
-                    return;
-                }
-            }
-            if (snd != -1) {
-                s32 index = 19;
-                while(level.objects[stk_obj[index]].is_active) {
-                    --index;
-                    if (index == -1) {
-                        index = 0;
+                    break;
+                case 47:
+                    if (num_world != 5) {
+                        prog = hard_sound_table[47].prog;
+                        tone = hard_sound_table[47].tone;
+                        note = hard_sound_table[47].note;
+                        vol_snd = 127;
+                    } else {
+                        prog = hard_sound_table[170].prog;
+                        tone = hard_sound_table[170].tone;
+                        note = hard_sound_table[170].note;
+                        vol_snd = 127;
+                    }
+                    break;
+                case 15:
+                    ++indice_ray_wait;
+                    if (indice_ray_wait > 2) {
+                        indice_ray_wait = 0;
+                        prog = hard_sound_table[15].prog;
+                        tone = hard_sound_table[15].tone;
+                        note = hard_sound_table[15].note;
+                    }
+                    else {
+                        prog = 255;
+                    }
+                    erase_pile_snd(-1);
+                    break;
+                case 80:
+                    ++indice_trz_wait;
+                    if (indice_trz_wait > 1) {
+                        prog = hard_sound_table[80].prog;
+                        tone = hard_sound_table[80].tone;
+                        note = hard_sound_table[80].note;
+                        indice_trz_wait = 0;
+                    }
+                    else {
+                        prog = 255;
+                    }
+                    break;
+                case 14:
+                    prog = hard_sound_table[14].prog;
+                    tone = hard_sound_table[14].tone;
+                    note = hard_sound_table[14].note + not_snd_wiz[level.objects[obj_id].sub_etat - 24]; // ting note depends on the sub_etat
+                    break;
+                case 19:
+                    prog = hard_sound_table[19].prog;
+                    tone = hard_sound_table[19].tone;
+                    note = hard_sound_table[19].note;
+                    break;
+                case 245:
+                    prog = hard_sound_table[245].prog;
+                    tone = hard_sound_table[245].tone;
+                    note = hard_sound_table[245].note;
+                    break;
+#if PS1
+                    /*case 55:
+                        prog = -1;
+                        if ((s16) PS1_SongIsPlaying(0xc) == 0)
+                        {
+                            PS1_PlaySnd(0xc, 0);
+                        }
                         break;
+                    case 57:
+                        prog = -1;
+                        PS1_StopPlayingSnd(0xc);
+                        break;
+                    case 103:
+                        prog = -1;
+                        if (SsIsEos(PS1_SepInfos[22].access_num, PS1_SepInfos[22].seq_num) == 0)
+                        {
+                            PS1_PlaySnd(0x16, 0);
+                            D_801CEFCC = true;
+                            D_801CEFCE = obj_id;
+                        }
+                        break;*/
+#else
+                case 55:
+                case 57:
+                case 103:
+                    // These IDs control sequences on PS1. DOS selects no sample program.
+                    prog = -1;
+                    break;
+#endif
+                default:
+                    prog = hard_sound_table[snd].prog;
+                    tone = hard_sound_table[snd].tone;
+                    note = hard_sound_table[snd].note;
+                    break;
+            }
+
+            if (prog != -1 && prog != 255) {
+                erase_pile_snd(obj_id);
+                s32 voll = vol_l(Volume_Snd * vol_snd * hard_sound_table[snd].volume >> 14,
+                                 pan_snd); // NOTE: has no effect?
+                s32 volr = vol_r(Volume_Snd * vol_snd * hard_sound_table[snd].volume >> 14,
+                                 pan_snd); // NOTE: has no effect?
+
+                if (frame_snd[snd] == 0) {
+                    // NOTE: the PS1 version implements left/right directional sound here, using SsUtKeyOn
+                    s32 voice_id = KeyOn(bank_to_use[snd], prog, tone, note,
+                                         Volume_Snd * vol_snd * hard_sound_table[snd].volume >> 14, pan_snd);
+                    if (voice_id != -1) {
+                        erase_voice_table(obj_id);
+                        voice_table[voice_id].obj = obj_id;
+                        voice_table[voice_id].vol = vol_snd;
+                        voice_table[voice_id].pan = pan_snd;
+                        voice_table[voice_id].snd = snd;
+                        if ((sound_table[snd] & 0x10) != 0) {
+                            voice_is_working[voice_id] = true;
+                        }
+                    }
+                } else {
+                    nettoie_pile_snd();
+                    erase_pile_snd(obj_id);
+                    pile_snd[pt_pile_snd].obj = obj_id;
+                    pile_snd[pt_pile_snd].snd = snd;
+                    pile_snd[pt_pile_snd].prog = prog;
+                    pile_snd[pt_pile_snd].tone = tone;
+                    pile_snd[pt_pile_snd].note = note;
+                    pile_snd[pt_pile_snd].vol = hard_sound_table[snd].volume;
+                    pile_snd[pt_pile_snd].field_C = vol_snd;
+                    pile_snd[pt_pile_snd].pan = pan_snd;
+                    pile_snd[pt_pile_snd].end_time = frame_snd[snd] + map_time;
+                    if (snd_bis[snd] != 0) {
+                        pile_snd[pt_pile_snd].field_14 = 1;
+                    } else {
+                        pile_snd[pt_pile_snd].field_14 = 0;
+                    }
+                    if (pt_pile_snd < 9) {
+                        ++pt_pile_snd;
                     }
                 }
-                stk_obj[index] = obj_id;
-                stk_snd[index] = snd;
+                if ((snd == 203 || snd == 237 || snd == 209 || snd == 225 || snd == 236) &&
+                    (dead_time == 64 || dead_time == 128)) {
+                    start_cd_bbdead();
+                }
             }
+        }
+
+        // PC loc_728E4 also runs when playback is skipped, notably for sound 0.
+        // Record that stop so a moving plum (or another loop) can restart the
+        // same sound later instead of being rejected as a duplicate forever.
+        for (s32 i = 0; i < 20; ++i) {
+            if (stk_obj[i] == obj_id || stk_obj[i] == -2) {
+                stk_obj[i] = obj_id;
+                stk_snd[i] = snd;
+                return;
+            }
+        }
+        // A stop updates an existing/free slot, but must not evict another
+        // object's history when the table is full (PC loc_72909).
+        if (snd != 0) {
+            s32 index = 19;
+            while (index >= 0) {
+                s16 owner = stk_obj[index];
+                // Rayman's -1 owner is valid history, not level.objects[-1].
+                // Stale IDs from another level are reusable inactive entries.
+                if (owner != -1 && (owner < 0 || owner >= level.nb_objects || !level.objects[owner].is_active)) {
+                    break;
+                }
+                --index;
+            }
+            if (index == -1) {
+                index = 0;
+            }
+            stk_obj[index] = obj_id;
+            stk_snd[index] = snd;
         }
 
     }
@@ -699,7 +850,7 @@ void PlaySnd_old(s16 sound_id) {
                 voice_table[voice_index].obj = -2;
                 voice_table[voice_index].vol = 64;
                 voice_table[voice_index].pan = 64;
-                voice_table[voice_index].snd = sound_id; // keep the bookkeeping valid for manage_snd()
+                voice_table[voice_index].snd = sound_id;
                 if (sound_table[sound_id] & 0x10) {
                     voice_is_working[voice_index] = 1;
                 }
@@ -709,63 +860,72 @@ void PlaySnd_old(s16 sound_id) {
 }
 
 //72A1C
+static u8 get_managed_sound_volume(s16 obj_id, s16 snd) {
+    if (obj_id == -1 || (obj_id == rayman_obj_id && rayman_obj_id != -1)) {
+        return 127;
+    }
+    if ((sound_table[snd] & 1) != 0 && (sound_table[snd] & 2) != 0) {
+        return (u8)get_vol_snd(level.objects + obj_id);
+    }
+    return 127;
+}
+
+static s32 get_effective_sound_volume(s16 snd, s16 obj_volume) {
+    return Volume_Snd * obj_volume * hard_sound_table[snd].volume >> 14;
+}
+
+static void remove_pile_snd_at(s32 index) {
+    if (index < 0 || index >= pt_pile_snd) {
+        return;
+    }
+    for (s32 i = index; i < pt_pile_snd - 1; ++i) {
+        pile_snd[i] = pile_snd[i + 1];
+    }
+    if (pt_pile_snd > 0) {
+        --pt_pile_snd;
+    }
+}
+
 void setvol(s16 obj_id) {
-    // Ported from setvol() in the PS1 decomp. Two jobs, done per object per frame:
-    // 1. Fire sounds queued in pile_snd (PlaySnd defers sounds with frame_snd[snd] != 0)
-    //    once their end_time comes up, optionally chaining into a follow-up sound (snd_bis).
-    // 2. Track the distance volume of the object's live voice; for managed looping voices
-    //    (voice_is_working) the mixer volume is updated live, which also restores them
-    //    after mute_snd().
     if (!CarteSonAutorisee) {
         return;
     }
     if (ray.scale != 0 && obj_id == reduced_rayman_id) {
         obj_id = -1;
     }
-    if (obj_id == rayman_obj_id) {
-        obj_id = -1;
-    }
 
     s32 pile_index = get_pile_obj(obj_id);
     if (pile_index != -1) {
         pile_snd_t* pile = pile_snd + pile_index;
-        u8 vol_snd;
-        if (obj_id == -1 || (sound_table[pile->snd] & 3) != 3) {
-            vol_snd = 127;
-        } else {
-            vol_snd = get_vol_snd(level.objects + obj_id);
-        }
-        pile->field_C = vol_snd;
+        u8 vol = get_managed_sound_volume(obj_id, pile->snd);
+        pile->field_C = vol;
+
         if (pile->end_time == map_time) {
-            s32 voice_id = KeyOn(bank_to_use[pile->snd], pile->prog, pile->tone, pile->note,
-                                 Volume_Snd * vol_snd * pile->vol >> 14, pile->pan);
+            s16 snd = pile->snd;
+            s32 effective_volume = get_effective_sound_volume(snd, vol);
+            s16 voice_id = KeyOn(bank_to_use[snd], (u8)pile->prog, (u8)pile->tone, (u8)pile->note, (u8)effective_volume, (u8)pile->pan);
             if (voice_id != -1) {
                 erase_voice_table(obj_id);
                 voice_table[voice_id].obj = obj_id;
-                voice_table[voice_id].vol = vol_snd;
+                voice_table[voice_id].vol = vol;
                 voice_table[voice_id].pan = pile->pan;
-                voice_table[voice_id].snd = pile->snd;
-                if ((sound_table[pile->snd] & 0x10) != 0) {
+                voice_table[voice_id].snd = snd;
+                if ((sound_table[snd] & 0x10) != 0) {
                     voice_is_working[voice_id] = 1;
                 }
             }
-            if (pile->field_14 != 0) {
-                // Chain into the follow-up sound; the delay comes from the sound just fired.
-                pile->end_time = map_time + frame_snd_bis[pile->snd];
-                pile->snd = snd_bis[pile->snd];
-                pile->prog = hard_sound_table[pile->snd].prog;
-                pile->tone = hard_sound_table[pile->snd].tone;
-                pile->note = hard_sound_table[pile->snd].note;
-                pile->vol = hard_sound_table[pile->snd].volume;
+
+            if (pile->field_14 != 0 && snd_bis[snd] != 0) {
+                s16 next_snd = snd_bis[snd];
+                pile->snd = next_snd;
+                pile->prog = hard_sound_table[next_snd].prog;
+                pile->tone = hard_sound_table[next_snd].tone;
+                pile->note = hard_sound_table[next_snd].note;
+                pile->vol = hard_sound_table[next_snd].volume;
+                pile->end_time = map_time + frame_snd_bis[snd];
                 pile->field_14 = 0;
             } else {
-                // Remove the fired entry from the queue
-                for (s32 i = pile_index; i < pt_pile_snd; ++i) {
-                    pile_snd[i] = pile_snd[i+1];
-                }
-                if (pt_pile_snd > 0) {
-                    --pt_pile_snd;
-                }
+                remove_pile_snd_at(pile_index);
             }
         }
     }
@@ -773,84 +933,101 @@ void setvol(s16 obj_id) {
     s32 voice_id = get_voice_obj(obj_id);
     if (voice_id != -1) {
         voice_t* voice = voice_table + voice_id;
-        u8 vol_snd;
-        if (obj_id == -1 || voice->snd == 204) {
-            vol_snd = 127;
-        } else {
-            vol_snd = get_vol_snd(level.objects + obj_id);
-        }
-        voice->vol = vol_snd;
+        u8 vol = get_managed_sound_volume(obj_id, voice->snd);
+        voice->vol = vol;
         if (voice_is_working[voice_id]) {
-            KeyVol(voice_id, Volume_Snd * vol_snd * hard_sound_table[voice->snd].volume >> 14, voice->pan);
+            KeyVol(voice_id, get_effective_sound_volume(voice->snd, vol), voice->pan);
         }
     }
 }
 
 //72E74
 void setpan(s16 obj_id) {
-    // Ported from setpan() in the PS1 decomp: track the stereo position of the object's
-    // voice (or its queued pile_snd entry, if the sound hasn't fired yet).
     if (!CarteSonAutorisee) {
         return;
     }
     if (ray.scale != 0 && obj_id == reduced_rayman_id) {
         obj_id = -1;
     }
-    u8 pan;
-    if (obj_id == -1) {
-        pan = get_pan_snd(&ray);
-    } else {
-        pan = get_pan_snd(level.objects + obj_id);
-    }
+
+    u8 pan = obj_id == -1 ? 64 : get_pan_snd(level.objects + obj_id);
+
     s32 voice_id = get_voice_obj(obj_id);
     if (voice_id != -1) {
         voice_table[voice_id].pan = pan;
-    } else {
-        s32 pile_index = get_pile_obj(obj_id);
-        if (pile_index != -1) {
-            pile_snd[pile_index].pan = pan;
+        if (voice_is_working[voice_id]) {
+            KeyVol(voice_id, get_effective_sound_volume(voice_table[voice_id].snd, voice_table[voice_id].vol), pan);
         }
+        return;
+    }
+
+    s32 pile_index = get_pile_obj(obj_id);
+    if (pile_index != -1) {
+        pile_snd[pile_index].pan = pan;
     }
 }
 
 //72F38
 void manage_snd(void) {
-    // Stops "managed" looping sounds (sound_table flag 0x10) whose owning object has gone
-    // inactive, and cleans up entries orphaned by erase_voice_table() (obj == -2 without a
-    // KeyOff). Without this, looping samples play forever once their source is gone.
-    // Reimplemented after FUN_80168f48() in the PS1 decomp (called from main_moteur there).
+    if (!CarteSonAutorisee) {
+        return;
+    }
+
     for (s32 i = 0; i < COUNT(voice_table); ++i) {
         voice_t* voice = voice_table + i;
-        s16 snd = voice->snd;
-        if (snd <= 0) {
-            continue;
+        bool should_clear = false;
+        if (!digi_voices[i].is_playing && voice->snd != -1) {
+            should_clear = true;
         }
-        bool object_gone = (voice->obj > -1 && !level.objects[voice->obj].is_active);
-        bool orphaned = (voice->obj == -2);
-        if ((object_gone || orphaned) && (sound_table[snd] & 0x10) != 0) {
-            KeyOff(i, bank_to_use[snd], hard_sound_table[snd].prog, hard_sound_table[snd].tone, hard_sound_table[snd].note);
-            voice_is_working[i] = 0;
-            for (s32 j = 0; j < COUNT(stk_obj); ++j) {
-                if (stk_obj[j] == voice->obj) {
-                    stk_snd[j] = -1;
-                    break;
+        if (voice->obj >= 0 && (voice->obj >= level.nb_objects || !level.objects[voice->obj].is_active)) {
+            should_clear = true;
+        }
+        if (voice->obj == -2 && voice->snd != -1) {
+            should_clear = true;
+        }
+
+        if (should_clear) {
+            if (voice->snd >= 0 && (sound_table[voice->snd] & 0x10) != 0) {
+                KeyOff(i, bank_to_use[voice->snd], hard_sound_table[voice->snd].prog, hard_sound_table[voice->snd].tone, hard_sound_table[voice->snd].note);
+                for (s32 j = 0; j < COUNT(stk_snd); ++j) {
+                    if (stk_obj[j] == voice->obj) {
+                        stk_snd[j] = -1;
+                        break;
+                    }
                 }
             }
             voice->obj = -2;
             voice->snd = -1;
+            voice_is_working[i] = 0;
+            continue;
+        }
+
+        if (voice->obj >= 0 && voice->obj < level.nb_objects && level.objects[voice->obj].is_active) {
+            setvol(voice->obj);
+            setpan(voice->obj);
+        }
+    }
+
+    for (s32 i = 0; i < pt_pile_snd; ++i) {
+        s16 obj_id = pile_snd[i].obj;
+        if (obj_id >= 0 && obj_id < level.nb_objects && level.objects[obj_id].is_active) {
+            setvol(obj_id);
+            setpan(obj_id);
+        } else if (obj_id == -1) {
+            setvol(-1);
+            setpan(-1);
         }
     }
 }
 
 //730DC
 void mute_snd_bouclant(void) {
-    // Mute the looping voices (they get their volume back through setvol()).
-    // Ported from the PS1 decomp; sounds 2, 6 and 245 are muted explicitly there
-    // in addition to everything flagged as looping.
-    for (s32 i = 0; i < COUNT(voice_table); ++i) {
-        s16 snd = voice_table[i].snd;
-        if (snd == 2 || snd == 6 || snd == 245 || (snd > 0 && (sound_table[snd] & 0x10) != 0)) {
-            KeyVol(i, 0, 0);
+    if (CarteSonAutorisee) {
+        for (s32 i = 0; i < COUNT(voice_table); ++i) {
+            s16 snd = voice_table[i].snd;
+            if (snd == 6 || snd == 245 || snd == 2 || (snd >= 0 && (sound_table[snd] & 0x10) != 0)) {
+                KeyVol(i, 0, 0);
+            }
         }
     }
 }
@@ -899,49 +1076,62 @@ void PlayTchatchVignette(s32 snd) {
                 default: break;
             }
         }
-        PlayTchatch(snd, Volume_Snd); //TODO
+        PlayTchatch(snd, Volume_Snd);
     }
 }
 
 //73204
 void TestCdLoop(void) {
-    if (cdTime != 0) {
-        if (cdTime != -1) {
-            //dos_get_time_of_day();
-            cdTime = 10 * (cdTimeEnd = cdTimeStart) / 182;
-            s32 duration = timeCd[22 * (num_world - 1) + num_level];
-            cdTime += 2;
-            if (cdTime >= duration) {
-                if (flagCDPlay != 0) {
-                    if (flagCDPlay >= 4) {
-                        //dos_get_time_of_day();
-                        flagCDPlay = 0;
-                        cdTime = 0;
-                        phaseCd = !phaseCd;
-                        //sub_2A654(map_cd_tracks[22 * (num_world - 1) + num_level -1 ]); // cd loop?
-                    } else {
-                        ++flagCDPlay;
-                    }
-                } else {
-                    ++flagCDPlay;
-                    //sub_2A6C4();
-                }
-            }
+    if (!MusicCdActive || cdTime == -1 || (!USE_DOS_CD_LOOP_TIMING && cdTime != 0)) {
+        return;
+    }
+    s32 index = 22 * (num_world - 1) + num_level - 1;
+    if (num_world < 1 || num_level < 1 || num_level > 22 || (u32)index >= COUNT(map_cd_tracks)) {
+        stop_cd();
+        cdTime = -1;
+        return;
+    }
+    u8 track = map_cd_tracks[index];
+    if (cdTime == 0) {
+        if (USE_DOS_CD_LOOP_TIMING) {
+            cdTimeStart = read_cd_clock_ticks();
         }
-    } else {
-        play_cd_track(map_cd_tracks[22 * (num_world - 1) + num_level -1 ], true);
         phaseCd = 0;
-        cdTime = 1;
+        cdTime = play_cd_track(track, !USE_DOS_CD_LOOP_TIMING) ? 1 : -1;
+        return;
+    }
+
+    // timeCd has a leading zero. DOS compares elapsed seconds plus two
+    // against the level duration, independently of the drive's playing status.
+    cdTimeEnd = read_cd_clock_ticks();
+    cdTime = (cdTimeEnd - cdTimeStart) * 10u / 182u + 2;
+    if (cdTime < timeCd[index + 1]) {
+        return;
+    }
+    if (flagCDPlay == 0) {
+        ++flagCDPlay;
+        CdromStopSelectedDrive();
+    } else if (flagCDPlay < 4) {
+        ++flagCDPlay;
+    } else {
+        cdTimeStart = read_cd_clock_ticks();
+        cdTime = start_cd_track(track, false) ? 1 : -1;
+        flagCDPlay = 0;
+        phaseCd = !phaseCd;
     }
 }
 
 //73384
 void InitMusic(void) {
-    MusicCdActive = 1;
-    print_once("Not implemented: InitMusic"); //stub
+    // The port opens each OGG on demand. DOS probes and locks the CD drive here.
+    stop_cd();
+    stop_ogg(&ogg_cd_track);
+    MusicCdActive = OptionMusicCdActive;
 }
 
 //733BC
 void DoneMusic(void) {
-    print_once("Not implemented: DoneMusic"); //stub
+    stop_cd();
+    stop_ogg(&ogg_cd_track);
+    MusicCdActive = false;
 }

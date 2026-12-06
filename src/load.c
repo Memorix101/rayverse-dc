@@ -45,6 +45,7 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
         for (s32 des_index = nb_fix_des; des_index < nb_des + nb_fix_des; ++des_index) {
 
             obj_t* cur_wldobj = wldobj + des_index;
+            cur_wldobj->animations = NULL; // always clear to prevent possible leftover garbage data (a skipped or animation-less group has no table).
 
             u8 sprite_is_always_used; // bg clearing flag?
             mem_read(&sprite_is_always_used, mem, 1);
@@ -87,6 +88,8 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
                             ASSERT(sizeof(anim_frame_t) == 4);
                             anim->frames = (anim_frame_t*) block_malloc(mem_world, anim->frames_count * sizeof(anim_frame_t));
                             mem_read(anim->frames, mem, anim->frames_count * sizeof(anim_frame_t));
+                        } else {
+                            anim->frames = NULL; // clear to prevent possible leftover garbage data
                         }
 
                     }
@@ -99,7 +102,6 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
                 mem->cursor += cur_wldobj->nb_sprites * sizeof(sprite_t);
                 mem_read(&cur_wldobj->anim_count, mem, 1);
                 if (cur_wldobj->anim_count != 0) {
-                    cur_wldobj->animations = NULL;
                     for (s32 anim_index = 0; anim_index < cur_wldobj->anim_count; ++anim_index) {
                         u16 layers_per_frame = 0;
                         mem_read(&layers_per_frame, mem, 2);
@@ -124,10 +126,22 @@ void load_world(mem_t* mem_world, mem_t* mem_sprite, const char* filename) {
         for (s32 i = nb_fix_eta; i < nb_loaded_eta + nb_fix_eta; ++i) {
             u8 num_eta_groups = 0;
             mem_read(&num_eta_groups, mem, 1);
+            // Store the ETA counts before the ETA data itself so we can use it in imgui
+#if WITH_IMGUI
+            u8* eta_counts = block_malloc(mem_world, num_eta_groups + 1);
+            eta_counts[0] = num_eta_groups;
+            u8** eta_mem = (u8**)block_malloc(mem_world, num_eta_groups * sizeof(eta_t*) + sizeof(u8**));
+            *eta_mem = eta_counts;
+            loaded_eta[i] = (eta_t**)&eta_mem[1];
+#else
             loaded_eta[i] = (eta_t**)block_malloc(mem_world, num_eta_groups * sizeof(eta_t*));
+#endif
             for (s32 j = 0; j < num_eta_groups; ++j) {
                 u8 num_eta_entries = 0;
                 mem_read(&num_eta_entries, mem, 1);
+#if WITH_IMGUI
+                eta_counts[j + 1] = num_eta_entries;
+#endif
                 loaded_eta[i][j] = (eta_t*)block_malloc(mem_world, num_eta_entries * sizeof(eta_t));
                 mem_read(loaded_eta[i][j], mem, sizeof(eta_t) * num_eta_entries);
             }
@@ -179,11 +193,13 @@ void load_level(mem_t* mem_level, s32 world_id, const char* filename) {
         mem_read(&mp.width, mem, 2);
         mem_read(&mp.height, mem, 2);
         mem_read(rvb, mem, sizeof(rvb));
-        // Convert 6-bit colors into 8-bit colors by multiplying by 4
-        for (s32 i = 0; i < COUNT(rvb); ++i) {
-            u8* colors = (u8*)&rvb[i].colors;
-            for (s32 j = 0; j < 256 * 3; ++j) {
-                colors[j] <<= 2;
+        // Level palettes already contain native PC DAC values.
+        if (use_rgb8_palettes) {
+            for (s32 i = 0; i < COUNT(rvb); ++i) {
+                u8* colors = (u8*)rvb[i].colors;
+                for (s32 j = 0; j < 256 * 3; ++j) {
+                    colors[j] = palette_dac_value(colors[j]);
+                }
             }
         }
         mem_read(&last_plan1_palette, mem, 1);
@@ -400,7 +416,8 @@ void load_level(mem_t* mem_level, s32 world_id, const char* filename) {
             mem_read(&obj->config, mem, 1);
             mem_read(&obj->display_prio, mem, 1);
             mem_read(&obj->timer, mem, 1);
-            mem_read(&obj->anim_count, mem, 1);
+            u8 anim_count_value;
+            mem_read(&anim_count_value, mem, 1); // Instead of relying on obj->anim_count, use the resolved animation table's count below.
 
             // The exact bit field layout isn't guaranteed by the C standard (make extra effort to deserialize properly).
             u8 flags_lo;
@@ -424,6 +441,7 @@ void load_level(mem_t* mem_level, s32 world_id, const char* filename) {
             // correct pointers
             obj->sprites = wldobj[sprites_value].sprites;
             obj->animations = wldobj[animations_value].animations;
+            obj->anim_count = wldobj[animations_value].anim_count;
             obj->img_buffer = wldobj[img_buffer_value].img_buffer;
             obj->eta = loaded_eta[eta_value];
         }
@@ -485,7 +503,11 @@ void load_big_ray(mem_t* buffer) {
         sprite_group->sprites = (sprite_t*)sprite_buffer;
 
         fread(&sprite_group->anim_count, 1, 1, fp);
-        sprite_group->animations = (anim_t*)block_malloc(buffer, sprite_group->anim_count * sizeof(anim_t));
+        if (sprite_group->anim_count != 0) {
+            sprite_group->animations = (anim_t*)block_malloc(buffer, sprite_group->anim_count * sizeof(anim_t));
+        } else {
+            sprite_group->animations = NULL;
+        }
         for (s32 i = 0; i < sprite_group->anim_count; ++i) {
             anim_t* anim_desc = sprite_group->animations + i;
             fread(&anim_desc->layers_per_frame, 2, 1, fp);
@@ -500,6 +522,8 @@ void load_big_ray(mem_t* buffer) {
             if (field_4 != -1) {
                 anim_desc->frames = (anim_frame_t*) block_malloc(buffer, anim_desc->frames_count * 4);
                 fread(anim_desc->frames, 4, anim_desc->frames_count, fp);
+            } else {
+                anim_desc->frames = NULL;
             }
         }
         fread(&nb_loaded_eta, 1, 1, fp);
@@ -541,10 +565,22 @@ void LOAD_ALL_FIX(void) {
         for (s32 i = 0; i < nb_loaded_eta; ++i) {
             u8 num_eta_groups = 0;
             mem_read(&num_eta_groups, mem, 1);
+            // Store the ETA counts before the ETA data itself so we can use it in imgui
+#if WITH_IMGUI
+            u8* eta_counts = block_malloc(main_mem_fix, num_eta_groups + 1);
+            eta_counts[0] = num_eta_groups;
+            u8** eta_mem = (u8**)block_malloc(main_mem_fix, num_eta_groups * sizeof(eta_t*) + sizeof(u8**));
+            *eta_mem = eta_counts;
+            loaded_eta[i] = (eta_t**)&eta_mem[1];
+#else
             loaded_eta[i] = (eta_t**)block_malloc(main_mem_fix, num_eta_groups * sizeof(eta_t*));
+#endif
             for (s32 j = 0; j < num_eta_groups; ++j) {
                 u8 num_eta_entries = 0;
                 mem_read(&num_eta_entries, mem, 1);
+#if WITH_IMGUI
+                eta_counts[j + 1] = num_eta_entries;
+#endif
                 loaded_eta[i][j] = (eta_t*)block_malloc(main_mem_fix, num_eta_entries * sizeof(eta_t));
                 mem_read(loaded_eta[i][j], mem, sizeof(eta_t) * num_eta_entries);
             }
@@ -612,8 +648,12 @@ void LOAD_ALL_FIX(void) {
                         ASSERT(sizeof(anim_frame_t) == 4);
                         anim_desc->frames = (anim_frame_t*) block_malloc(main_mem_fix, anim_desc->frames_count * sizeof(anim_frame_t));
                         mem_read(anim_desc->frames, mem, anim_desc->frames_count * sizeof(anim_frame_t));
+                    } else {
+                        anim_desc->frames = NULL;
                     }
                 }
+            } else {
+                obj->animations = NULL;
             }
         }
         mem_read(&RaymanExeCheckSum3, mem, 4);
@@ -744,7 +784,7 @@ image_t LoadPcxInVignet(mem_t* buffer, s32 resource_id, s16* width, s16* height,
                 s32 pal_offset = info->size - 768;
                 image.pal = pal_to_save;
                 image.pal_needs_free = false;
-                memcpy(pal_to_save, pcx_buf + pal_offset, sizeof(rgb_palette_t));
+                palette_from_rgb8(pal_to_save, pcx_buf + pal_offset);
             }
             image.is_valid = true;
 
@@ -790,7 +830,7 @@ void LoadPcxPaletteInVignet(s32 resource_id, rgb_palette_t* palette) {
             // in case you want to use the palette (otherwise you will need to read the file twice...)
 
             s32 pal_offset = info->size - 768;
-            memcpy(palette, pcx_buf + pal_offset, sizeof(rgb_palette_t));
+            palette_from_rgb8(palette, pcx_buf + pal_offset);
 
         }
         free(pcx_buf);
@@ -978,6 +1018,7 @@ void LoadPcxOptions(u8* buffer, s32 resource_id, s16* width, s16* height, rgb_pa
 
         u8* pcx_buf = (u8*) malloc(info->size);
         fread(pcx_buf, info->size, 1, fp);
+        fclose(fp);
         u8* p = (u8*)pcx_buf;
         u8 checksum = info->checksum_byte;
         for (s32 i = 0; i < info->size; ++i) {
@@ -1042,7 +1083,7 @@ void LoadPcxOptions(u8* buffer, s32 resource_id, s16* width, s16* height, rgb_pa
                 s32 pal_offset = info->size - 768;
                 image.pal = pal_to_save;
                 image.pal_needs_free = false;
-                memcpy(pal_to_save, pcx_buf + pal_offset, sizeof(rgb_palette_t));
+                palette_from_rgb8(pal_to_save, pcx_buf + pal_offset);
             }
             image.is_valid = true;
 

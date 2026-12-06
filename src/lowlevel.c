@@ -5,6 +5,23 @@
 
 // functions omitted up to 145F1 (including various draw functions for X mode)
 
+//12748
+u32 read_cd_clock_ticks(void) {
+    // The DOS INT 1Ah clock advances once per 65536 PIT cycles. Use the host
+    // monotonic clock so a track spanning midnight still has a valid elapsed time.
+#ifdef _WIN32
+    const double frequency = (double)performance_counter_frequency;
+#else
+    const double frequency = 1e9; // get_clock() returns nanoseconds.
+#endif
+    return (u32)(u64)((double)get_clock() / frequency * (1193182.0 / 65536.0));
+}
+
+//1275C
+void CopyFourModeXPlanes(void) {
+    print_once("Not implemented: CopyFourModeXPlanes");
+}
+
 //12783
 void display_emptypicture(void) {
     print_once("Not implemented: display_emptypicture"); //stub
@@ -51,13 +68,58 @@ void textmode(void) {
 }
 
 //14828
-void draw_sprite_deform(void) {
-    print_once("Not implemented: draw_sprite_deform");
+void draw_sprite_deform(const u8* image_data, vec2b_t size,
+                        s16 x0, s16 y0, s16 x1, s16 y1,
+                        s16 x2, s16 y2, s16 x3, s16 y3) {
+    /* Portable replacement for the DOS scratch-buffer scan converter. The
+     * corners are TL, TR, BL, BR in source order, even for negative scales.
+     * Inverse mapping avoids holes and keeps transparent run bytes from being
+     * interpreted as destination-space skips after scaling/rotation. The PC
+     * atlases store a byte at every texel, including inside transparent runs. */
+    if (image_data == NULL || draw_buffer == NULL || size.x == 0 || size.y == 0) {
+        return;
+    }
+
+    const s64 ux = (s32)x1 - x0;
+    const s64 uy = (s32)y1 - y0;
+    const s64 vx = (s32)x2 - x0;
+    const s64 vy = (s32)y2 - y0;
+    const s64 determinant = ux * vy - uy * vx;
+    if (determinant == 0) {
+        return; // The glyph is edge-on (including a zero scale).
+    }
+    const s64 winding = determinant < 0 ? -1 : 1;
+    const s64 denominator = 2 * determinant * winding;
+
+    s32 clip_left, clip_right, clip_top, clip_bottom;
+    get_sprite_clipping(&clip_left, &clip_right, &clip_top, &clip_bottom);
+    const s32 left = MAX(MAX(0, clip_left), MIN(MIN(x0, x1), MIN(x2, x3)));
+    const s32 right = MIN(MIN(SCREEN_WIDTH, clip_right), MAX(MAX(x0, x1), MAX(x2, x3)));
+    const s32 top = MAX(MAX(0, clip_top), MIN(MIN(y0, y1), MIN(y2, y3)));
+    const s32 bottom = MIN(MIN(SCREEN_HEIGHT, clip_bottom), MAX(MAX(y0, y1), MAX(y2, y3)));
+
+    for (s32 y = top; y < bottom; ++y) {
+        for (s32 x = left; x < right; ++x) {
+            // Sample pixel centres, with integer arithmetic for both windings.
+            const s64 dx = 2 * (x - (s32)x0) + 1;
+            const s64 dy = 2 * (y - (s32)y0) + 1;
+            const s64 u = (dx * vy - dy * vx) * winding;
+            const s64 v = (ux * dy - uy * dx) * winding;
+            if (u >= 0 && u < denominator && v >= 0 && v < denominator) {
+                const s32 source_x = (s32)(u * size.x / denominator);
+                const s32 source_y = (s32)(v * size.y / denominator);
+                const u8 pixel = image_data[source_y * size.x + source_x];
+                if (pixel < 160) {
+                    draw_buffer[y * SCREEN_WIDTH + x] = pixel;
+                }
+            }
+        }
+    }
 }
 
 //14AB7
 void DisplayBufferModeNormal(u8* source, u8* dest) {
-    print_once("Not implemented: DisplayBufferModeNormal");
+    Swap_To_Screen(source, dest, SCREEN_WIDTH, SCREEN_HEIGHT);
 }
 
 //14AC1
@@ -185,20 +247,44 @@ void N_CLRSCR(u8* buffer) {
 
 //14C9C
 void Swap_To_Screen(u8* draw_buf, u8* display_buf, s32 width, s32 height) {
-    print_once("Not implemented: Swap_To_Screen"); //stub
+    // DOS copies whole dwords between rows of two 320-pixel surfaces.
+    // The port normally presents draw_buf directly and has no VGA destination.
+    if (!display_buf || !draw_buf || draw_buf == display_buf || width < 4 || height <= 0) {
+        return;
+    }
+    s32 row_bytes = MIN(width, SCREEN_WIDTH) & ~3;
+    for (s32 y = 0; y < MIN(height, SCREEN_HEIGHT); ++y) {
+        memcpy(display_buf + y * SCREEN_WIDTH, draw_buf + y * SCREEN_WIDTH, row_bytes);
+    }
 }
 
 //14CC7
-void clear_borders_Normal(u8* buffer, s32 height, s32 width) {
-    print_once("Not implemented: clear_borders_Normal"); //stub
+void clear_borders_Normal(u8* buffer, s32 left, s32 top, s32 right, s32 bottom) {
+    // DOS clears four pixels immediately outside each side, two rows at a time.
+    // Full-width viewports have no border storage in the port's packed framebuffer.
+    s32 left_start = MAX(0, left - 4);
+    s32 left_end = MIN(left, SCREEN_WIDTH);
+    s32 right_start = MAX(0, right);
+    s32 right_end = MIN(right + 4, SCREEN_WIDTH);
+    if (right <= left || bottom <= top || (left_end <= left_start && right_end <= right_start)) {
+        return;
+    }
+    s32 end_y = MIN(SCREEN_HEIGHT, bottom - ((bottom - top) & 1));
+    for (s32 y = MAX(0, top); y < end_y; ++y) {
+        u8* row = buffer + y * SCREEN_WIDTH;
+        if (left_start < left_end) memset(row + left_start, 0, left_end - left_start);
+        if (right_start < right_end) memset(row + right_start, 0, right_end - right_start);
+    }
 }
 
 //14CFA
 void Copy_Plan0Diff_To_Buf(u8* source, u8* dest, s32 width, s32 height, s32 draw_width) {
-    for (s32 i = 0; i < height; ++i) {
-        memcpy(dest, source, draw_width);
-        dest += SCREEN_WIDTH;
-        source += width;
+    if (draw_width > 0 && height > 0) {
+        for (s32 i = 0; i < height; ++i) {
+            memcpy(dest, source, draw_width);
+            dest += SCREEN_WIDTH;
+            source += width;
+        }
     }
 }
 
@@ -245,59 +331,175 @@ void flocon_clipping(s32 h1, s32 h2, s32 w1, s32 w2) {
     Bloc_floc_W2 = w2;
 }
 
+static bool weather_stamp_is_visible(u8* buffer, s32 x, s32 y, s32 width, s32 height) {
+    /*
+     * The PC routines test only the stamp's upper-left point; their caller
+     * shrinks the right/bottom clipping edges to accommodate the stamps.
+     * Keep that convention, with an explicit framebuffer check so a bad clip
+     * rectangle cannot turn a cosmetic effect into an out-of-bounds write.
+     */
+    return buffer != NULL &&
+        x >= Bloc_floc_W1 && x <= Bloc_floc_W2 &&
+        y >= Bloc_floc_H1 && y <= Bloc_floc_H2 &&
+        x >= 0 && x + width <= SCREEN_WIDTH &&
+        y >= 0 && y + height <= SCREEN_HEIGHT;
+}
+
+static void weather_pixel(u8* buffer, s32 x, s32 y, u8 color) {
+    buffer[y * SCREEN_WIDTH + x] = color;
+}
+
 //15640
-void draw_flocon5_Normal(void) {
-    print_once("Not implemented: draw_flocon5_Normal"); //stub
+void draw_flocon5_Normal(s32 x, s32 y, u8* buffer) {
+    if (weather_stamp_is_visible(buffer, x, y, 1, 1)) {
+        weather_pixel(buffer, x, y, 5);
+    }
 }
 
 //15670
-void draw_flocon1_Normal(void) {
-    print_once("Not implemented: draw_flocon1_Normal"); //stub
+void draw_flocon1_Normal(s32 x, s32 y, u8* buffer) {
+    if (weather_stamp_is_visible(buffer, x, y, 1, 1)) {
+        weather_pixel(buffer, x, y, 7);
+    }
 }
 
 //156A0
-void draw_flocon2_Normal(void) {
-    print_once("Not implemented: draw_flocon2_Normal"); //stub
+void draw_flocon2_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 2, 2)) {
+        return;
+    }
+    weather_pixel(buffer, x,     y,     7);
+    weather_pixel(buffer, x + 1, y,     8);
+    weather_pixel(buffer, x,     y + 1, 6);
+    weather_pixel(buffer, x + 1, y + 1, 7);
 }
 
 //156DC
-void draw_flocon3_Normal(void) {
-    print_once("Not implemented: draw_flocon3_Normal"); //stub
+void draw_flocon3_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 3, 3)) {
+        return;
+    }
+    weather_pixel(buffer, x + 1, y,     6);
+    weather_pixel(buffer, x,     y + 1, 8);
+    weather_pixel(buffer, x + 1, y + 1, 6);
+    weather_pixel(buffer, x + 2, y + 1, 6);
+    weather_pixel(buffer, x + 1, y + 2, 6);
 }
 
 //15725
-void draw_pluie4_Normal(void) {
-    print_once("Not implemented: draw_pluie4_Normal"); //stub
+void draw_pluie4_Normal(s32 x, s32 y, u8* buffer) {
+    if (weather_stamp_is_visible(buffer, x, y, 1, 1)) {
+        weather_pixel(buffer, x, y, 3);
+    }
 }
 
 //15755
-void draw_flocon4_Normal(void) {
-    print_once("Not implemented: draw_flocon4_Normal"); //stub
+void draw_flocon4_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 4, 4)) {
+        return;
+    }
+    weather_pixel(buffer, x + 1, y,     5);
+    weather_pixel(buffer, x + 2, y,     5);
+    weather_pixel(buffer, x,     y + 1, 5);
+    weather_pixel(buffer, x + 1, y + 1, 7);
+    weather_pixel(buffer, x + 2, y + 1, 7);
+    weather_pixel(buffer, x + 3, y + 1, 5);
+    weather_pixel(buffer, x,     y + 2, 5);
+    weather_pixel(buffer, x + 1, y + 2, 7);
+    weather_pixel(buffer, x + 2, y + 2, 7);
+    weather_pixel(buffer, x + 3, y + 2, 5);
+    weather_pixel(buffer, x + 1, y + 3, 5);
+    weather_pixel(buffer, x + 2, y + 3, 5);
 }
 
 //157A6
-void draw_pluie5_Normal(void) {
-    print_once("Not implemented: draw_pluie5_Normal"); //stub
+void draw_pluie5_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 2, 2)) {
+        return;
+    }
+    weather_pixel(buffer, x + 1, y,     4);
+    weather_pixel(buffer, x,     y + 1, 5);
 }
 
 //157DF
-void draw_flocon7_Normal(void) {
-    print_once("Not implemented: draw_flocon7_Normal"); //stub
+void draw_flocon7_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 4, 4)) {
+        return;
+    }
+    weather_pixel(buffer, x + 1, y,     6);
+    weather_pixel(buffer, x + 2, y,     6);
+    weather_pixel(buffer, x,     y + 1, 6);
+    weather_pixel(buffer, x + 1, y + 1, 8);
+    weather_pixel(buffer, x + 2, y + 1, 8);
+    weather_pixel(buffer, x + 3, y + 1, 6);
+    weather_pixel(buffer, x,     y + 2, 6);
+    weather_pixel(buffer, x + 1, y + 2, 8);
+    weather_pixel(buffer, x + 2, y + 2, 8);
+    weather_pixel(buffer, x + 3, y + 2, 6);
+    weather_pixel(buffer, x + 1, y + 3, 6);
+    weather_pixel(buffer, x + 2, y + 3, 6);
 }
 
 //15830
-void draw_pluie6_Normal(void) {
-    print_once("Not implemented: draw_pluie6_Normal"); //stub
+void draw_pluie6_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 3, 3)) {
+        return;
+    }
+    weather_pixel(buffer, x + 1, y,     4);
+    weather_pixel(buffer, x + 2, y,     2);
+    weather_pixel(buffer, x,     y + 1, 5);
+    weather_pixel(buffer, x + 1, y + 1, 3);
+    weather_pixel(buffer, x + 2, y + 1, 2);
+    weather_pixel(buffer, x,     y + 2, 3);
+    weather_pixel(buffer, x + 1, y + 2, 6);
 }
 
 //1587D
-void draw_flocon6_Normal(void) {
-    print_once("Not implemented: draw_flocon6_Normal"); //stub
+void draw_flocon6_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 6, 6)) {
+        return;
+    }
+    weather_pixel(buffer, x + 2, y,     6);
+    weather_pixel(buffer, x + 3, y,     6);
+    weather_pixel(buffer, x + 1, y + 1, 7);
+    weather_pixel(buffer, x + 2, y + 1, 8);
+    weather_pixel(buffer, x + 3, y + 1, 8);
+    weather_pixel(buffer, x + 4, y + 1, 7);
+    weather_pixel(buffer, x,     y + 2, 6);
+    weather_pixel(buffer, x + 1, y + 2, 8);
+    weather_pixel(buffer, x + 2, y + 2, 8);
+    weather_pixel(buffer, x + 3, y + 2, 8);
+    weather_pixel(buffer, x + 4, y + 2, 8);
+    weather_pixel(buffer, x + 5, y + 2, 6);
+    weather_pixel(buffer, x,     y + 3, 6);
+    weather_pixel(buffer, x + 1, y + 3, 8);
+    weather_pixel(buffer, x + 2, y + 3, 8);
+    weather_pixel(buffer, x + 3, y + 3, 8);
+    weather_pixel(buffer, x + 4, y + 3, 8);
+    weather_pixel(buffer, x + 5, y + 3, 6);
+    weather_pixel(buffer, x + 1, y + 4, 7);
+    weather_pixel(buffer, x + 2, y + 4, 8);
+    weather_pixel(buffer, x + 3, y + 4, 8);
+    weather_pixel(buffer, x + 4, y + 4, 7);
+    weather_pixel(buffer, x + 2, y + 5, 6);
+    weather_pixel(buffer, x + 3, y + 5, 6);
 }
 
 //158F4
-void draw_pluie7_Normal(void) {
-    print_once("Not implemented: draw_pluie7_Normal"); //stub
+void draw_pluie7_Normal(s32 x, s32 y, u8* buffer) {
+    if (!weather_stamp_is_visible(buffer, x, y, 4, 4)) {
+        return;
+    }
+    weather_pixel(buffer, x + 2, y,     3);
+    weather_pixel(buffer, x + 3, y,     2);
+    weather_pixel(buffer, x + 1, y + 1, 3);
+    weather_pixel(buffer, x + 2, y + 1, 2);
+    weather_pixel(buffer, x + 3, y + 1, 4);
+    weather_pixel(buffer, x,     y + 2, 5);
+    weather_pixel(buffer, x + 1, y + 2, 4);
+    weather_pixel(buffer, x + 2, y + 2, 3);
+    weather_pixel(buffer, x,     y + 3, 4);
+    weather_pixel(buffer, x + 1, y + 3, 6);
 }
 
 //1595D
@@ -535,12 +737,13 @@ void DrawSpriteNormalNoClip(s32 x, s32 color, s32 y, vec2b_t size, u8* draw_buf,
     s32 sprite_width = size.x;
     u8* sprite_pos = image_data;
     while (draw_pos < draw_end) {
-        for (s32 i = 0; i < size.x; ++i) {
+        for (s32 i = 0; i < size.x;) {
             u8 c = sprite_pos[i];
             if (c < 160) {
                 draw_pos[i] = c;
+                ++i;
             } else {
-                i += (c - 160);
+                i += MAX(1, (s32)c - 160);
             }
         }
         sprite_pos += sprite_width;
@@ -556,12 +759,13 @@ void DrawSpriteNormal(s32 x, s32 color, s32 y, vec2b_t size, u8* draw_buf, u8* i
         s32 sprite_width = saved_sprite_width; // this was saved in clip_sprite_on_screen()
         u8* sprite_pos = image_data;
         while (draw_pos < draw_end) {
-            for (s32 i = 0; i < size.x; ++i) {
+            for (s32 i = 0; i < size.x;) {
                 u8 c = sprite_pos[i];
                 if (c < 160) {
                     draw_pos[i] = c;
+                    ++i;
                 } else {
-                    i += (c - 160);
+                    i += MAX(1, (s32)c - 160);
                 }
             }
             sprite_pos += sprite_width;
@@ -597,12 +801,13 @@ void DrawSpriteFlipNormalNoClip(s32 x, s32 color, s32 y, vec2b_t size, u8* draw_
     s32 sprite_width = size.x;
     u8* sprite_pos = image_data;
     while (draw_pos < draw_end) {
-        for (s32 i = 0; i < size.x; ++i) {
+        for (s32 i = 0; i < size.x;) {
             u8 c = sprite_pos[i];
             if (c < 160) {
                 draw_pos[size.x - i - 1] = c; // reverse order (flipped)
+                ++i;
             } else {
-                i += (c - 160);
+                i += MAX(1, (s32)c - 160);
             }
         }
         sprite_pos += sprite_width;
@@ -618,12 +823,13 @@ void DrawSpriteFlipNormal(s32 x, s32 color, s32 y, vec2b_t size, u8* draw_buf, u
         s32 sprite_width = saved_sprite_width; // this was saved in clip_sprite_on_screen()
         u8* sprite_pos = image_data;
         while (draw_pos < draw_end) {
-            for (s32 i = 0; i < size.x; ++i) {
+            for (s32 i = 0; i < size.x;) {
                 u8 c = sprite_pos[i];
                 if (c < 160) {
                     draw_pos[size.x - i - 1] = c; // reverse order (flipped)
+                    ++i;
                 } else {
-                    i += (c - 160);
+                    i += MAX(1, (s32)c - 160);
                 }
             }
             sprite_pos += sprite_width;
@@ -662,12 +868,15 @@ void DrawSpriteColorNormal(s32 x /*eax*/, s32 color /*edx*/, s32 y /*ebx*/, vec2
         u8* sprite_pos = image_data;
         u8 current_color = saved_sprite_color;
         while (draw_pos < draw_end) {
-            for (s32 i = 0; i < size.x; ++i) {
+            for (s32 i = 0; i < size.x;) {
                 u8 c = sprite_pos[i];
                 if (c < 160) {
                     draw_pos[i] = c | current_color;
+                    ++i;
                 } else {
-                    i += (c - 160);
+                    // PC advances by the encoded run only, without an extra pixel.
+                    // Treat a malformed zero-length run as one transparent pixel.
+                    i += MAX(1, (s32)c - 160);
                 }
             }
             sprite_pos += sprite_width;
@@ -686,12 +895,13 @@ void DrawSpriteColorFlipNormal(s32 x, s32 color, s32 y, vec2b_t size, u8* draw_b
         u8* sprite_pos = image_data;
         u8 current_color = saved_sprite_color;
         while (draw_pos < draw_end) {
-            for (s32 i = 0; i < size.x; ++i) {
+            for (s32 i = 0; i < size.x;) {
                 u8 c = sprite_pos[i];
                 if (c < 160) {
                     draw_pos[size.x - i - 1] = c | current_color; // reverse order (flipped)
+                    ++i;
                 } else {
-                    i += (c - 160);
+                    i += MAX(1, (s32)c - 160);
                 }
             }
             sprite_pos += sprite_width;

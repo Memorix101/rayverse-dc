@@ -45,7 +45,7 @@ void DO_TOTEM_TOUCHE(obj_t* obj, s16 sprite) {
 void DO_TOTEM_COMMAND(obj_t* tot_obj) {
     /* 57950 8017C150 -O2 -msoft-float */
     s16 x; s16 y; s16 w; s16 h;
-    u8 nb_objs;
+    s16 nb_objs;
     s16 i;
     s16 j;
     obj_t *cur_obj;
@@ -62,9 +62,11 @@ void DO_TOTEM_COMMAND(obj_t* tot_obj) {
         nb_objs = level.nb_objects;
         i = 0;
         cur_obj = level.objects;
-        if (nb_objs != 0) {
+        if (nb_objs > 0) {
             do {
-                if (cur_obj->type == TYPE_BOUT_TOTEM) {
+                // PC assumes six consecutive debris slots; do not walk off a
+                // shortened/custom level's object array when that group is missing.
+                if (cur_obj->type == TYPE_BOUT_TOTEM && nb_objs - i >= 6) {
                     for (j = 0; j < 6; cur_obj++, j++) {
                         GET_SPRITE_POS(tot_obj, j, &x, &y, &w, &h);
                         cur_obj->x = x;
@@ -251,7 +253,7 @@ void allocateDog(obj_t* bb1_obj) {
     obj_t *cur = level.objects;
     s16 i = 0;
 
-    if (nb_objs != 0) {
+    if (nb_objs > 0) {
         do {
             if (cur->type == TYPE_STONEDOG2 && !cur->is_active) {
                 if (!((bb1_obj->flags.flip_x + YaDesChiens) & 1)) {
@@ -297,11 +299,11 @@ void allocateTir(obj_t* bb1_obj, s16 param_2) {
     s32 bb1_x;
     s32 new_spd_x;
     s32 new_x_2;
-    u8 nb_objs = level.nb_objects;
+    s16 nb_objs = level.nb_objects;
     s16 i = 0;
     obj_t *cur_obj = level.objects;
 
-    if (nb_objs != 0) {
+    if (nb_objs > 0) {
         do {
             if (cur_obj->type == TYPE_BBL && !cur_obj->is_active) {
                 // NOTE: added in PC version
@@ -414,12 +416,12 @@ void CreateFirstBBL(void) {
     /* 58644 8017CE44 -O2 -msoft-float */
     obj_t *obj;
     s16 i;
-    u8 nb_objs;
+    s16 nb_objs;
 
     obj = level.objects;
     i = 0;
     nb_objs = level.nb_objects;
-    if (nb_objs != 0) {
+    if (nb_objs > 0) {
         do {
             if (obj->type == TYPE_BBL && !obj->is_active)
             {
@@ -574,11 +576,11 @@ void BBMONT_ECLAIR(obj_t* bb1_obj) {
     s16 new_spd_x;
     s32 new_x;
     s16 x; s16 y; s16 w; s16 h;
-    u8 nb_objs = level.nb_objects;
+    s16 nb_objs = level.nb_objects;
     s16 i = 0;
     obj_t* cur_obj = level.objects;
 
-    if (nb_objs != 0) {
+    if (nb_objs > 0) {
         do {
             if (cur_obj->type == TYPE_ECLAIR && !cur_obj->is_active) {
                 cur_obj->flags.flip_x = bb1_obj->flags.flip_x;
@@ -619,7 +621,7 @@ void BBMONT_ETINCELLES(obj_t* in_obj) {
     s16 in_x; s16 in_y; s16 in_w; s16 in_h;
     s16 i = 0;
     obj_t *cur_obj = &level.objects[0];
-    u8 nb_objs = level.nb_objects;
+    s16 nb_objs = level.nb_objects;
 
     while (i < nb_objs) {
         if (cur_obj->type == TYPE_ETINC && !cur_obj->is_active) {

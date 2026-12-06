@@ -170,7 +170,7 @@ void first_obj_init(obj_t* obj) {
         case TYPE_225_PIRATE_P_45: {
             obj->detect_zone = 150;
             obj->link = 0;
-        }
+        } break;
         case TYPE_35_STONEMAN1:
         case TYPE_40_STONEDOG:
         case TYPE_43_STONEMAN2:
@@ -828,7 +828,7 @@ void INIT_OBJECTS(u8 a1) {
                         } else {
                             obj->init_y = ymapmax + (SCREEN_HEIGHT - 80);
                             if (num_world == world_4_image) {
-                                obj->init_y = (SCREEN_HEIGHT - 70); //TODO: fix this (doesn't seem right)
+                                obj->init_y = ymapmax + (SCREEN_HEIGHT - 70);
                             }
                             if (num_world == world_5_cave && num_level == 8) {
                                 obj->y = eau->y + eau_obj_id - obj->id; //TODO: fix this (doesn't seem right)
@@ -875,6 +875,7 @@ void INIT_OBJECTS(u8 a1) {
                 obj->flags.alive = 0;
                 obj->init_flag = 7;
                 obj->animations = ray.animations;
+                obj->anim_count = ray.anim_count; //added
                 black_ray_obj_id = i;
             } break;
             case TYPE_205_BLACK_FIST: {

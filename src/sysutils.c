@@ -43,14 +43,8 @@ FILE* open_data_file(const char* filename, bool error_is_fatal) {
 	return fp;
 }
 
-mem_t* read_entire_file(const char* filename, bool error_is_fatal) {
+static mem_t* read_open_file(FILE* fp, const char* filename) {
 	mem_t* result = NULL;
-	FILE* fp = fopen(filename, "rb");
-    if (!fp) {
-        char data_path[256];
-        snprintf(data_path, 256, DATA_DIR PATH_SEP "%s", filename);
-        fp = fopen(data_path, "rb");
-    }
 	if (fp) {
 		// Determine the file size with fseek/ftell (fstat is not reliable across all KOS filesystems)
 		int filesize = -1;
@@ -78,33 +72,12 @@ mem_t* read_entire_file(const char* filename, bool error_is_fatal) {
 			}
 		}
 		fclose(fp);
-	} else if (error_is_fatal) {
-		char message[256];
-		snprintf(message, 256, "Error: couldn't locate %s\n", filename);
-		fprintf(stdout, "%s", message);
-		message_box(message);
-		fatal_error();
 	}
 	return result;
 }
 
-// Save files. On the Dreamcast these live on the VMU; KOS's fs_vmu transparently adds the
-// VMS package (header + icon, see dc_vmu.c) on write and strips it again on read, so the
-// code here is the same on all platforms. Note that VMU files are padded to 512-byte
-// blocks, so a loaded save may have trailing padding — the save decoder tolerates that.
-
-mem_t* read_save_file(const char* filename) {
-	return read_entire_file(filename, false);
-}
-
-bool write_save_file(const char* filename, const u8* data, u32 len) {
-	FILE* fp = fopen(filename, "wb");
-	if (!fp) {
-		return false;
-	}
-	bool ok = (fwrite(data, len, 1, fp) == 1);
-	fclose(fp);
-	return ok;
+mem_t* read_entire_file(const char* filename, bool error_is_fatal) {
+    return read_open_file(open_data_file(filename, error_is_fatal), filename);
 }
 
 s32 mem_write(void* src, mem_t* mem, size_t bytes_to_write) {

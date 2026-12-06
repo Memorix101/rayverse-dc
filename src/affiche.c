@@ -227,13 +227,26 @@ void display_bar_boss(obj_t* boss_obj) {
             unk_2 = (29 - init_hp) * unk_1;
             unk_3 = 20 - unk_2;
             disp_mode = 1;
-            display_sprite(poing_obj, 61,
-                           extra_x_offset + Bloc_lim_W1 - 4 + unk_3 - (init_hp - hp) * unk_1,
-                           (Bloc_lim_H2 - 19 - extra_y_offset),
-                           disp_mode);
-            display_sprite(poing_obj, 60,
-                           extra_x_offset + Bloc_lim_W1 - 4 + 20 - unk_2 + 1,
-                           (Bloc_lim_H2 - 20 - extra_y_offset), disp_mode);
+#ifdef FIX_BOSS_HEALTH_BAR_DRAWING_BUG
+            // NOTE: optional fix: this drawing bug is also present in the DOS version.
+            // PC shifts the full 29-slot sprites left and relies on the portrait
+            // to hide the surplus. Mr Stone's and Mr Skops' transparent outline leaves some
+            // of those slots exposed. Clip the bar at its intended start.
+            s32 xmin, xmax, ymin, ymax;
+            get_sprite_clipping(&xmin, &xmax, &ymin, &ymax);
+            s32 bar_left = get_proj_x(poing_obj->scale, extra_x_offset + Bloc_lim_W1 - 4 + 20);
+            if (MAX(xmin, bar_left) < xmax && ymin < ymax) {
+                sprite_clipping(MAX(xmin, bar_left), xmax, ymin, ymax);
+                display_sprite(poing_obj, 61,
+                               extra_x_offset + Bloc_lim_W1 - 4 + unk_3 - (init_hp - hp) * unk_1,
+                               (Bloc_lim_H2 - 19 - extra_y_offset),
+                               disp_mode);
+                display_sprite(poing_obj, 60,
+                               extra_x_offset + Bloc_lim_W1 - 4 + 20 - unk_2 + 1,
+                               (Bloc_lim_H2 - 20 - extra_y_offset), disp_mode);
+                sprite_clipping(xmin, xmax, ymin, ymax);
+            }
+#endif
 
             u8 sprite = 0;
             switch (boss_obj->type) {
@@ -361,13 +374,16 @@ void DISPLAY_POINT(s16 x, s16 y) {
 
 //1987C
 void DISPLAY_PTS_TO(s16 origin_x, s16 origin_y, s16 dest_x, s16 dest_y, s16 a5) {
-    //stub
+    s16 screen_offset_x = 52 - xmap;
+    s16 screen_offset_y = 35 - ymap;
+    Bresenham(DISPLAY_POINT,
+              origin_x + screen_offset_x, origin_y + screen_offset_y,
+              dest_x + screen_offset_x, dest_y + screen_offset_y,
+              7, a5);
 }
 
 //198C4
 void DISPLAY_PTS_TO_PLAN2(s16 origin_x, s16 origin_y, s16 dest_x, s16 dest_y, s16 percent) {
-    //TODO: figure out why too many points are being drawn
-    percent = MIN(100, percent); // this fixes the too many points issue but is not present in the original code.
     Bresenham(DISPLAY_POINT, origin_x + 8, origin_y, dest_x + 8, dest_y, 7, percent);
 }
 
@@ -400,7 +416,7 @@ void DISPLAY_CYMBALE(obj_t* obj, u8* draw_buf, u8 a3) {
             s32 proj_width = get_proj_dist(obj->scale, sprite->outer_width);
             vec2b_t proj_size = {(u8)proj_width, (u8)proj_height};
             u8* image_data = obj->img_buffer + sprite->offset_in_atlas;
-            DrawSpriteNormalEtX(proj_x, sprite->color, proj_y, proj_size, draw_buffer, image_data);
+            DrawSpriteNormalEtX(proj_x, sprite->color, proj_y, proj_size, draw_buf, image_data);
         }
     }
 }
@@ -511,7 +527,8 @@ void DISPLAY_ALL_OBJECTS(void) {
             for (s32 j = 0; j < nb_cymbal_in_map; ++j) {
                 obj_t* cymbale = level.objects + cymbal_obj_id[j];
                 if (cymbale->is_active) {
-                    DISPLAY_CYMBALE(cymbale, draw_buffer, 1);
+                    // Layers 3..5 are drawn here, after Rayman; the first pass draws 0..2.
+                    DISPLAY_CYMBALE(cymbale, draw_buffer, 0);
                 }
             }
         }
@@ -538,14 +555,85 @@ void DISPLAY_ALL_OBJECTS(void) {
     }
 }
 
+static void display_flocon_band(s16 band, s16 depth, weather_draw_func_t* draw_func) {
+    if (draw_func == NULL || draw_buffer == NULL || flocon_tab == NULL) {
+        return;
+    }
+
+    s16 first = floc_ind[band];
+    s16 end = first + nb_floc[band];
+    s32 projection = 0x10000 / (depth + 0x100);
+    s32 origin_x = PROJ_CENTER_X - ((projection * PROJ_CENTER_X) >> 8);
+    s32 origin_y = PROJ_CENTER_Y - ((projection * PROJ_CENTER_Y) >> 8);
+
+    for (s16 flocon_index = first; flocon_index < end; ++flocon_index) {
+        flocon_t* flocon = &flocon_tab[flocon_index];
+        s32 x = origin_x + ((flocon->x_unprojected * projection) >> 8);
+        s32 y = origin_y + ((flocon->y_unprojected * projection) >> 8);
+        draw_func(x, y, draw_buffer);
+    }
+}
+
 //19D2C
 void display_flocons_behind(void) {
-    //stub
+    s16 old_center_x = PROJ_CENTER_X;
+    s16 old_center_y = PROJ_CENTER_Y;
+
+    /*
+     * This 170-pixel vanishing point is shared by the PC and 240-line PS1
+     * paths. It is part of the weather perspective, not SCREEN_HEIGHT-derived.
+     */
+    set_proj_center(SCREEN_WIDTH / 2, 170);
+
+    s16 snow_size = 3;
+    s16 rain_size = 5;
+    for (s16 band = 3, depth = 32; depth < 192; ++band, depth += 32) {
+        weather_draw_func_t* draw_func;
+        if (num_world == world_1_jungle) {
+            if (rain_size == 5) {
+                draw_func = drawpluie6NormalETX;
+            } else if (rain_size > 2) {
+                draw_func = drawpluie5NormalETX;
+            } else {
+                draw_func = drawpluie4NormalETX;
+            }
+        } else {
+            /* PC order: 4, 3, 2, 1, 5. PS1 instead uses 5, 4, 3, 2, 1. */
+            switch (snow_size) {
+                case 3: draw_func = drawflocon4NormalETX; break;
+                case 2: draw_func = drawflocon3NormalETX; break;
+                case 1: draw_func = drawflocon2NormalETX; break;
+                case 0: draw_func = drawflocon1NormalETX; break;
+                default: draw_func = drawflocon5NormalETX; break;
+            }
+        }
+        display_flocon_band(band, depth, draw_func);
+        snow_size--;
+        rain_size--;
+    }
+
+    set_proj_center(old_center_x, old_center_y);
 }
 
 //19F08
 void display_flocons_before(void) {
-    //stub
+    s16 old_center_x = PROJ_CENTER_X;
+    s16 old_center_y = PROJ_CENTER_Y;
+
+    set_proj_center(SCREEN_WIDTH / 2, 170);
+    for (s16 band = 0, depth = -64; depth < 32; ++band, depth += 32) {
+        weather_draw_func_t* draw_func;
+        if (num_world == world_1_jungle) {
+            draw_func = drawpluie7NormalETX;
+        } else if (band == 0) {
+            draw_func = drawflocon6NormalETX;
+        } else {
+            draw_func = drawflocon7NormalETX;
+        }
+        display_flocon_band(band, depth, draw_func);
+    }
+
+    set_proj_center(old_center_x, old_center_y);
 }
 
 //1A110
@@ -701,13 +789,152 @@ void display_text(const char* text, s16 x, s16 y, u8 font_size, s8 color) {
 
 //1A68C
 void display_deform_text(const char* text, s16 x, s16 y, u8 font_size, s8 color, s16 rotation, s16 enx, s16 eny) {
-    display_text(text, x, y, font_size, color); // TODO: implement deform effect
-    //stub
+    const s16 line_height = font_size == 2 ? 15 : (font_size == 1 ? 23 : 36);
+    const s16 char_spacing = font_size == 2 ? 1 : 3;
+    const s16 space_width = font_size == 2 ? 8 : (font_size == 1 ? 10 : 12);
+    s16 current_x = x;
+
+    /* PC 1A68C ignores color: the deformed sprite uses its atlas colours via
+     * DrawSpriteNormalEtX, not the recolouring text blitter. Android additionally
+     * falls back to plain text for language > 2; PC uses its original fonts for
+     * every language. Retain the PC path here. */
+    (void)color;
+    if (text == NULL) {
+        return;
+    }
+    for (s32 i = 0; text[i] != '\0'; ++i) {
+        const u8 c = (u8)text[i];
+        if (c == '/') {
+            current_x = x - calc_largmax_text(text, i, space_width, char_spacing, font_size) / 2;
+            if (i > 1) {
+                y += line_height;
+            }
+            continue;
+        }
+        if (c == ' ') {
+            current_x += space_width;
+            continue;
+        }
+
+        const s32 num_let = deter_num_let(c, text + i + 1);
+        if (num_let == 0) {
+            continue;
+        }
+        obj_t* font = NULL;
+        s32 sprite_index = num_let;
+        s32 sprite_count = 0;
+        if (num_let >= 1000) {
+            font = alpha_numbers;
+            sprite_index -= 1000;
+            sprite_count = font != NULL ? font->nb_sprites : 0;
+            i += 3;
+        } else if (font_size <= 1) {
+            font = alpha2;
+            if (font_size == 1) {
+                sprite_index += 41;
+            }
+            sprite_count = alpha2_sprite_count;
+        } else if (font_size == 2) {
+            font = alpha;
+            sprite_count = alpha_sprite_count;
+        }
+        if (font != NULL && font->sprites != NULL && font->img_buffer != NULL &&
+            sprite_index >= 0 && sprite_index < sprite_count) {
+            const sprite_t* sprite = font->sprites + sprite_index;
+            DISPLAY_DEFORM_SPRITE(sprite, font->img_buffer, current_x,
+                                 y - sprite->outer_height, rotation, enx, eny);
+            current_x += (sprite->sprite_pos & 0xF) + sprite->inner_width - char_spacing;
+        }
+    }
 }
 
 //1A8DC
-void display_text_sin(const char* text, s16 x, s16 y, u8 font_size, s8 color, u8 a6) {
-    //stub
+void display_text_sin(const char* text, s16 x, s16 y, s16 phase, u8 font_size, u8 color) {
+    s16 line_height;
+    s16 char_spacing;
+    s16 space_width;
+
+    if (font_size == 2) {
+        line_height = 15;
+        char_spacing = 1;
+        space_width = 8;
+    } else if (font_size == 1) {
+        line_height = 23;
+        char_spacing = 3;
+        space_width = 10;
+    } else {
+        line_height = 36;
+        char_spacing = 3;
+        space_width = 12;
+    }
+
+    if (text == NULL) {
+        return;
+    }
+
+    s32 current_x = x;
+    s32 current_y = y;
+
+    /* Android falls back to display_text() for its later extended-language
+       fonts. The PC routine always uses the original alpha/alpha2 atlases. */
+    for (s16 char_index = 0; text[char_index] != '\0'; ++char_index) {
+        const char* pos = text + char_index;
+        const u8 c = (u8)*pos;
+        s32 num_let = 0;
+
+        if (c == '/') {
+            current_x = x - calc_largmax_text(text, char_index, space_width, char_spacing, font_size) / 2;
+            if (char_index > 1) {
+                current_y += line_height;
+            }
+        } else if (c == ' ') {
+            current_x += space_width;
+        } else {
+            num_let = deter_num_let(c, pos + 1);
+        }
+
+        if (num_let != 0) {
+            const s32 let_width = calc_let_Width(font_size, num_let);
+            const s16 wave_y = ashr16((s16)cosinus((s32)phase + char_index * 32), 5);
+            sprite_t* sprite = NULL;
+            obj_t* font = NULL;
+
+            if (num_let >= 1000) {
+                const s32 sprite_index = num_let - 1000;
+                if (sprite_index >= 0 && sprite_index < alpha_numbers->nb_sprites) {
+                    font = alpha_numbers;
+                    sprite = font->sprites + sprite_index;
+                }
+                char_index += 3;
+            } else {
+                u8 sprite_index = (u8)num_let;
+                calc_num_let_spr(font_size, &sprite_index);
+
+                if (font_size <= 1) {
+                    if (sprite_index < alpha2_sprite_count) {
+                        font = alpha2;
+                        sprite = font->sprites + sprite_index;
+                    }
+                } else if (font_size == 2 && sprite_index < alpha_sprite_count) {
+                    font = alpha;
+                    sprite = font->sprites + sprite_index;
+                }
+            }
+
+            if (sprite != NULL) {
+                vec2b_t size = {(u8)let_width, sprite->outer_height};
+                DrawSpriteColorNormalEtX(
+                    current_x,
+                    color,
+                    current_y + wave_y - sprite->outer_height,
+                    size,
+                    draw_buffer,
+                    font->img_buffer + sprite->offset_in_atlas
+                );
+                current_x += (sprite->sprite_pos & 0xF) + sprite->inner_width - char_spacing;
+            }
+        }
+    }
 }
 
 //1ABE0
@@ -785,13 +1012,11 @@ void display_grp_stars(void) {
 
         cen_x = x + (w >> 1);
         grapped_x = grapped->offset_bx + grapped->x;
-        Bresenham(
-                display_etoile,
-                cen_x, (s16) (y + (h >> 1) - 6),
-                grapped_x, (s16) (grapped->offset_hy + grapped->y),
-                5,
-                100 // NOTE: 128 in PC version?
-        );
+#if PS1
+        Bresenham(display_etoile, cen_x, (s16) (y + (h >> 1) - 6), grapped_x, (s16) (grapped->offset_hy + grapped->y), 5, 100);
+#else
+        Bresenham(display_etoile, cen_x, (s16) (y + (h >> 1) - 6), grapped_x, (s16) (grapped->offset_hy + grapped->y), 5, 128);
+#endif
     }
 }
 
@@ -956,6 +1181,20 @@ void display_mini_map(void) {
     }
 }
 
+static void get_debug_link_anchor(const obj_t* obj, s32* x, s32* y) {
+    *x = obj->x;
+    *y = obj->y;
+    // At level load some objects, including Dark Rayman, have no animation yet.
+    if (obj->animations && obj->anim_index < obj->anim_count) {
+        const anim_t* anim = &obj->animations[obj->anim_index];
+        if (anim->frames && obj->anim_frame < anim->frames_count) {
+            const anim_frame_t* frame = &anim->frames[obj->anim_frame];
+            *x += frame->x + (frame->width >> 1);
+            *y += frame->y + (frame->height >> 1);
+        }
+    }
+}
+
 // Re-implemented from Rayman Designer
 void calculate_link_positions(mem_t* mem) {
     debug_obj_links_x_pos = (s16*)block_malloc(mem, level.nb_objects * sizeof(s16));
@@ -968,14 +1207,10 @@ void calculate_link_positions(mem_t* mem) {
     for (s16 obj_id = 0; obj_id < level.nb_objects; obj_id++) {
         obj_t* obj = &level.objects[obj_id];
 
-        // TODO: animations might be NULL, causing a crash - should we then calculate x/y in another way?
-        if (!obj->animations) {
-            continue;
-        }
-
-        anim_frame_t* frame = obj->animations[obj->anim_index].frames + obj->anim_frame;
-        s16 link_x = ((frame->width >> 1) + frame->x + obj->x) >> 6;
-        s16 link_y = ((frame->height >> 1) + frame->y + obj->y) >> 6;
+        s32 x, y;
+        get_debug_link_anchor(obj, &x, &y);
+        s16 link_x = x >> 6;
+        s16 link_y = y >> 6;
         if (link_x >= max_x) {
             link_x = max_x - 1;
         }
@@ -1005,14 +1240,10 @@ bool get_link_line(s16 obj_id, s16* out_x1, s16* out_y1, s16* out_x2, s16* out_y
     bool is_on_screen;
 
     obj_t* obj = &level.objects[obj_id];
-    // TODO: animations might be NULL, causing a crash; check that this workaround is right?
-    if (!obj->animations) {
-        return false;
-    }
-    anim_frame_t* frame = obj->animations[obj->anim_index].frames + obj->anim_frame;
-
-    *out_x1 = (obj->x - xmap) + 8 + frame->x + (frame->width >> 1);
-    *out_y1 = (obj->y - ymap) + frame->y + (frame->height >> 1);
+    s32 x, y;
+    get_debug_link_anchor(obj, &x, &y);
+    *out_x1 = x - xmap + 8;
+    *out_y1 = y - ymap;
     
     *out_x2 = debug_obj_links_x_pos[obj_id] * 64 + 40 - xmap;
     *out_y2 = debug_obj_links_y_pos[obj_id] * 64 + 32 - ymap;
@@ -1165,12 +1396,39 @@ void display_time(s16 time) {
 
 //1B79C
 void DISPLAY_CONTINUE_SPR(void) {
-    print_once("Not implemented: DISPLAY_CONTINUE_SPR"); //stub
+    if (loop_timing == 255) {
+        /* The PC executable uses doubled apostrophes for every non-English
+         * language.  They are font control characters, not quotation marks. */
+        const char* game_over = language == 0 ? "game over" : "''game over''";
+        display_text(game_over, 181, 182, 2, 2);
+    } else {
+        display_sprite(&div_obj, 27, 146, 162, 1);
+        DISPLAY_BLACKBOX(146, 162, 34, 22, -1, 0);
+
+        display_sprite(&div_obj, nb_continue / 10 + 28, 188, 162, 1);
+        display_sprite(&div_obj, nb_continue % 10 + 28, 203, 162, 1);
+        display_sprite(&div_obj, loop_timing / 10 + 28, 52, 162, 1);
+        display_sprite(&div_obj, loop_timing % 10 + 28, 67, 162, 1);
+        display_text(":", 88, 184, 2, 2);
+    }
+
+    display2(&ray);
+    display2(&clockobj);
+    if (mapobj[0].flags.alive) {
+        display2(&mapobj[0]);
+    }
 }
 
 //1B944
-void AFFICHE_SPRITE_DEFORME(void* a1, s32 a2, s16 a3, s16 a4, s16 a5, s16 a6, s16 a7, s16 a8, s16 a9, s16 a10) {
-    print_once("Not implemented: AFFICHE_SPRITE_DEFORME"); //stub
+void AFFICHE_SPRITE_DEFORME(const sprite_t* sprite, const u8* image_atlas,
+                           s16 x0, s16 y0, s16 x1, s16 y1,
+                           s16 x2, s16 y2, s16 x3, s16 y3) {
+    if (sprite == NULL || image_atlas == NULL) {
+        return;
+    }
+    const vec2b_t size = {sprite->outer_width, sprite->outer_height};
+    // Both PC callers supply an affine parallelogram, in TL/TR/BL/BR order.
+    draw_sprite_deform(image_atlas + sprite->offset_in_atlas, size, x0, y0, x1, y1, x2, y2, x3, y3);
 }
 
 //1BBC4
@@ -1179,12 +1437,36 @@ void DISPLAY_DEFORMATION(obj_t* obj, s16 a2, s16 a3, s16 a4) {
 }
 
 //1BEA8
-void DISPLAY_DEFORM_SPRITE(void* a1, s32 a2, s16 a3, s16 a4, s16 a5, s16 a6, s16 a7) {
-    print_once("Not implemented: DISPLAY_DEFORM_SPRITE"); //stub
+void DISPLAY_DEFORM_SPRITE(const sprite_t* sprite, const u8* image_atlas, s16 x, s16 y, s16 rotation, s16 enx, s16 eny) {
+    if (sprite == NULL || image_atlas == NULL) {
+        return;
+    }
+    // PC pivots around the visible bounds, with an extra vertical pixel.
+    const s32 center_x = x + (sprite->sprite_pos & 0xF) + sprite->inner_width / 2;
+    const s32 center_y = y + (sprite->sprite_pos >> 4) + 1 + sprite->inner_height / 2;
+    s16 x0 = x - center_x, y0 = y - center_y;
+    s16 x1 = x + sprite->outer_width - center_x, y1 = y0;
+    s16 x2 = x0, y2 = y + sprite->outer_height - center_y;
+    CALCUL_DEFORMATION(&x0, &y0, rotation, enx, eny);
+    CALCUL_DEFORMATION(&x1, &y1, rotation, enx, eny);
+    CALCUL_DEFORMATION(&x2, &y2, rotation, enx, eny);
+    x0 += center_x; y0 += center_y;
+    x1 += center_x; y1 += center_y;
+    x2 += center_x; y2 += center_y;
+    // Derive the fourth corner after rounding, as in PC 1BEA8.
+    const s16 x3 = x2 + x1 - x0, y3 = y2 + y1 - y0;
+    AFFICHE_SPRITE_DEFORME(sprite, image_atlas, x0, y0, x1, y1, x2, y2, x3, y3);
 }
 
 //1C030
-void CALCUL_DEFORMATION(s16* a1, s16* a2, s16 a3, s16 a4, s16 a5) {
-    print_once("Not implemented: CALCUL_DEFORMATION"); //stub
+void CALCUL_DEFORMATION(s16* x, s16* y, s16 rotation, s16 enx, s16 eny) {
+    // Signed 12-bit scales (4096 = unity), then a 512-unit full rotation.
+    // Assumes arithmetic signed right shifts, matching the PC SAR instructions.
+    const s16 scaled_x = (s16)(((s32)*x * enx) >> 12);
+    const s16 scaled_y = (s16)(((s32)*y * eny) >> 12);
+    s16 cosine, sine;
+    sinus_cosinus(rotation, &cosine, &sine);
+    *x = (s16)(((s32)scaled_x * cosine - (s32)scaled_y * sine) >> 9);
+    *y = (s16)(((s32)scaled_x * sine + (s32)scaled_y * cosine) >> 9);
 }
 

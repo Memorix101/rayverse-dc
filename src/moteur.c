@@ -563,18 +563,20 @@ void DO_ANIM(obj_t* obj) {
         // leftovers from removed sub_etats that were present in the PS1 version.
         // Arriving here is a bug! We'll throw a FatalError now, to avoid out-of-bounds reading elsewhere in the code.
         char error_msg[512];
-        printf(error_msg, sizeof(error_msg),
-               "DO_ANIM(): invalid anim_index 255; id=%d, type=%d, x=%d, y=%d, main_etat=%d, sub_etat=%d\n",
-               obj->id, obj->type, obj->x, obj->y, obj->main_etat, obj->sub_etat);
+        snprintf(error_msg, sizeof(error_msg),
+                 "DO_ANIM(): invalid anim_index 255; id=%d, type=%d, x=%d, y=%d, main_etat=%d, sub_etat=%d\n",
+                 obj->id, obj->type, obj->x, obj->y, obj->main_etat, obj->sub_etat);
         FatalError(error_msg);
     }
 
     anim_t* anim = obj->animations + obj->anim_index;
-    if ((obj->change_anim_mode == ANIMMODE_RESET_IF_NEW && obj->anim_index != prev_anim_index) || obj->change_anim_mode == ANIMMODE_RESET) {
-        if (eta->flags & eta_flags_0x10_anim_reverse) {
-            obj->anim_frame = anim->frames_count - 1;
-        } else {
-            obj->anim_frame = 0;
+    if (obj->change_anim_mode == ANIMMODE_RESET_IF_NEW || obj->change_anim_mode == ANIMMODE_RESET) {
+        if (obj->change_anim_mode == ANIMMODE_RESET || obj->anim_index != prev_anim_index) {
+            if (eta->flags & eta_flags_0x10_anim_reverse) {
+                obj->anim_frame = anim->frames_count - 1;
+            } else {
+                obj->anim_frame = 0;
+            }
         }
         if (obj->is_active != 0) {
             PlaySnd(eta->sound_index, obj->id);
@@ -1060,6 +1062,7 @@ void Spider_Atter(obj_t* obj) {
 //574F4
 void NormalAtter(obj_t* obj) {
     set_main_and_sub_etat(obj, obj->init_main_etat, obj->init_sub_etat);
+    recale_position(obj);
 }
 
 //57530
@@ -1539,7 +1542,7 @@ void build_active_table(void) {
     for (s32 i = level_obj.nb_objects - 1; i >= 0; --i) {
         obj_t* obj = &level.objects[level_obj.obj_ids[i]];
         if (obj->field_1C == 0) {
-            if ((Abs(obj->x - screen_center_x) < 660 && Abs(obj->y - screen_center_y) < 600) || (flags[obj->type] & flags2_0x10_do_not_check_ray_collision)) {
+            if ((Abs(obj->x - screen_center_x) < 660 && Abs(obj->y - screen_center_y) < 600) || (flags[obj->type] & flags0_0x10_keep_active)) {
                 SET_ACTIVE_FLAG(obj->x - xmap + 8, obj->y - ymap, obj);
             } else {
                 obj->is_active = 0;
@@ -1646,7 +1649,9 @@ void DO_OBJECTS(void) {
         if ((flags[ot] & flags3_8_switch_off) ||
             (ot == TYPE_161_WIZ && obj->sub_etat == 23) ||
             (ot == TYPE_83_EXPLOSION && obj->sub_etat == 1) ||
-            (ot == TYPE_33_DARK2_SORT && obj->sub_etat == 35)
+            /* Substate 35 relays the spell on its last animation frame.  It
+               must reach DO_DARK2_SORT_COMMAND before ordinary EOA cleanup. */
+            (ot == TYPE_33_DARK2_SORT && obj->sub_etat != 35)
         ) {
             switchOff(obj);
         }
@@ -1953,14 +1958,11 @@ void RAY_TO_THE_LEFT(void) {
     ray.x += ray.speed_x;
     if (scroll_x == -1 && ray.x < LEFT_MAP_BORDER) {
         ray.x = LEFT_MAP_BORDER;
-        ray.speed_x = 0;
         decalage_en_cours = 0;
         if (ray.main_etat != 2) {
             ray.speed_y = 0;
         }
     }
-
-    calc_obj_pos(&ray); //NOTE: missing in all versions? A bug, or not needed?
 }
 
 //59518
@@ -2178,9 +2180,8 @@ void INIT_RAY(u8 new_lvl) {
             RAY_REVERSE_COMMANDS();
         }
     } else {
-        //TODO: figure out what is happening here (seems to be wrong right now)
-//        RayEvts.reverse = 1;
-//        RAY_REVERSE_COMMANDS();
+        RayEvts.reverse = 1;
+        RAY_REVERSE_COMMANDS();
     }
 
     if (level.objects && level.nb_objects > 0) {
@@ -2419,8 +2420,9 @@ void INIT_MOTEUR(u8 new_lvl) {
     pixels_enfonce = 0;
     if (num_world == world_5_cave && num_level == 10) {
         mp.height = 32;
-        scroll_end_y = 312;
-        ymapmax = 312;
+        /* 312 on 200-line PC; the corresponding 240-line PS1 limit is 272. */
+        scroll_end_y = mp.height * 16 - SCREEN_HEIGHT;
+        ymapmax = mp.height * 16 - SCREEN_HEIGHT;
     }
     in_pause = 0;
     map_time = 0;
@@ -2497,7 +2499,7 @@ void INIT_MOTEUR(u8 new_lvl) {
         RayEvts.firefly = 0;
     }
     if (RayEvts.firefly) {
-        INIT_LUCIOLE(); //TODO
+        INIT_LUCIOLE();
     }
     DO_OBJECTS();
     if (mp.width <= 20 && (SizeScreen == 0 || GameModeVideo == MODE_X)) {
@@ -2514,6 +2516,7 @@ void INIT_MOTEUR(u8 new_lvl) {
 void INIT_MOTEUR_BEGIN(void) {
     init_allowed_time();
     init_bonus_perfect();
+    init_finBossLevel();
     init_calcbloc_func();
     new_level = 1;
     new_world = 1;
@@ -2733,7 +2736,7 @@ void DO_MOTEUR(void) {
     }
 
     if (RayEvts.firefly) {
-        DO_LUCIOLE(); //TODO
+        DO_LUCIOLE();
     }
 
     if (num_world == world_3_mountain) {
@@ -2769,7 +2772,7 @@ void DO_MOTEUR2(void) {
                 DO_MORT_DE_RAY();
             } break;
             case MODE_5_CASSE_BRIQUE: {
-                DO_RAY_CASSE_BRIQUE(); //TODO
+                DO_RAY_CASSE_BRIQUE();
             } break;
             default: {
                 // NOTE: ray_mode is set to negative when the free movement cheat is enabled.
@@ -2906,7 +2909,7 @@ void RAY_REVERSE_COMMANDS(void) {
         }
         if (star_ray_dev != NULL) {
             star_ray_dev->is_active = 0;
-            star_ray_der->flags.alive = 0;
+            star_ray_dev->flags.alive = 0;
             star_ray_dev->display_prio = 3;
         }
     }
@@ -2919,6 +2922,7 @@ void RAY_DEMIRAY(void) {
         rms = ray;
         ray = level.objects[reduced_rayman_id];
         ray.animations = rms.animations;
+        ray.anim_count = rms.anim_count; //added
         PlaySnd(206, -1);
     } else {
         raytmp = rms;
@@ -2960,7 +2964,70 @@ void RAY_DEMIRAY(void) {
 
 //5B378
 void Ray_RayEcrase(void) {
-    print_once("Not implemented: Ray_RayEcrase"); //stub
+    if (RayEvts.tiny != RayEvts.squashed) {
+        return;
+    }
+
+    RayEvts.squashed = !RayEvts.squashed;
+    RayEvts.tiny = RayEvts.squashed;
+
+    if (RayEvts.squashed) {
+        rayevts_t saved_events;
+
+        rms = ray;
+        ray = level.objects[reduced_rayman_id];
+        ray.sprites = rms.sprites;
+        ray.animations = rms.animations;
+        ray.anim_count = rms.anim_count; //added
+        ray.img_buffer = rms.img_buffer;
+
+        SauveRayEvts = RayEvts;
+        saved_events = RayEvts;
+        RayEvts = (rayevts_t) {0};
+        RayEvts.poing = saved_events.poing;
+        RayEvts.magicseed = saved_events.magicseed;
+        RayEvts.tiny = true;
+        RayEvts.firefly = saved_events.firefly;
+        RayEvts.squashed = true;
+    } else {
+        raytmp = rms;
+        RayEvts = SauveRayEvts;
+        rms = ray;
+        RayEvts.squashed = false;
+        RayEvts.tiny = false;
+        ray = raytmp;
+    }
+
+    ray.type = TYPE_RAYMAN;
+    ray.screen_x = rms.screen_x;
+    ray.screen_y = rms.screen_y;
+    ray.speed_x = rms.speed_x;
+    ray.speed_y = rms.speed_y;
+    ray.x = rms.x;
+    ray.y = rms.y;
+    ray.offset_bx = rms.offset_bx;
+    ray.offset_by = rms.offset_by;
+    ray.offset_hy = rms.offset_hy;
+    ray.anim_index = rms.anim_index;
+    ray.anim_frame = rms.anim_frame;
+    ray.flags.flip_x = rms.flags.flip_x;
+    ray.param = rms.param;
+    ray.main_etat = rms.main_etat;
+    ray.sub_etat = rms.sub_etat;
+    ray.follow_id = rms.follow_id;
+    ray.flags.alive = true;
+    ray.is_active = true;
+    ray.link = rms.link;
+    ray.iframes_timer = rms.iframes_timer;
+    ray.config = rms.config;
+    ray.timer = rms.timer;
+    ray.hit_points = rms.hit_points;
+    ray.init_hit_points = rms.init_hit_points;
+    ray.hit_sprite = rms.hit_sprite;
+
+    if (block_flags[calc_typ_trav(&ray, 2)] & 0x10) {
+        set_main_and_sub_etat(&ray, 0, 15);
+    }
 }
 
 //5B668

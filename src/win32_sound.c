@@ -14,9 +14,11 @@ typedef FUNC_DIRECT_SOUND_CREATE(Func_DirectSoundCreate);
 #ifdef __cplusplus
 #define VFUNC(x, method) (x)->method
 #define SELF(x)
+#define CALL_NO_ARGS(x, method) (x)->method()
 #else
 #define VFUNC(x, method) (x)->lpVtbl->method
 #define SELF(x) (x),
+#define CALL_NO_ARGS(x, method) (x)->lpVtbl->method(x)
 #endif
 
 
@@ -80,153 +82,115 @@ static void win32_init_dsound(HWND window, win32_sound_output_t* sound) {
 
 }
 
-static void win32_clear_sound_buffer(win32_sound_output_t* sound) {
-	VOID* region1;
-	DWORD region1_size;
-	VOID* region2;
-	DWORD region2_size;
-	if (FAILED(VFUNC(sound->secondary_buffer, Lock) (SELF(sound->secondary_buffer) 0, sound->secondary_buffer_size,
-	                                         &region1, &region1_size,
-	                                         &region2, &region2_size, 0))) {
-		// TODO: diagnostics - could not lock the buffer
-	} else {
-		// NOTE: could just use memset.....
-		memset(region1, 0, region1_size);
-		memset(region2, 0, region2_size);
-#if 0
-		u8* dest_byte = (u8*) region1;
-		for (DWORD byte_index = 0; byte_index < region1_size; ++byte_index) {
-			*dest_byte++ = 0;
-		}
-		dest_byte = (u8*) region2;
-		for (DWORD byte_index = 0; byte_index < region2_size; ++byte_index) {
-			*dest_byte++ = 0;
-		}
-#endif
-		VFUNC(sound->secondary_buffer, Unlock) (SELF(sound->secondary_buffer) region1, region1_size, region2, region2_size);
-	}
+// An empty source clears the ring while stopped. Normal refills only hold the
+// DirectSound lock for the copy; OGG decoding and mixing happen beforehand.
+static HRESULT win32_write_sound(win32_sound_output_t* sound, DWORD offset, DWORD bytes, const u8* source) {
+    IDirectSoundBuffer* buffer = sound->secondary_buffer;
+    void* first;
+    void* second;
+    DWORD first_size, second_size;
+    HRESULT result = VFUNC(buffer, Lock)(SELF(buffer) offset, bytes, &first, &first_size, &second, &second_size, 0);
+    if (FAILED(result)) {
+        return result;
+    }
+    if (source) {
+        memcpy(first, source, first_size);
+        if (second_size) memcpy(second, source + first_size, second_size);
+    } else {
+        memset(first, 0, first_size);
+        if (second_size) memset(second, 0, second_size);
+    }
+    return VFUNC(buffer, Unlock)(SELF(buffer) first, first_size, second, second_size);
 }
 
-static void win32_fill_sound_buffer(win32_sound_output_t* sound, DWORD byte_to_lock, DWORD bytes_to_write, game_sound_buffer_t* source_buffer) {
-	VOID* region1;
-	DWORD region1_size;
-	VOID* region2;
-	DWORD region2_size;
-
-	if (FAILED(VFUNC(sound->secondary_buffer, Lock) (SELF(sound->secondary_buffer) byte_to_lock, bytes_to_write,
-	                                         &region1, &region1_size,
-	                                         &region2, &region2_size, 0))) {
-		// TODO: diagnostics - could not lock the buffer
-	} else {
-
-		// TODO: assert that region1_size/region2_size is valid
-		DWORD region1_sample_count = region1_size / sound->bytes_per_sample;
-
-		s16* source_sample = source_buffer->samples;
-		// region 1
-		s16* dest_sample = (s16*) region1;
-		for (DWORD sample_index = 0; sample_index < region1_sample_count; ++sample_index) {
-			*dest_sample++ = *source_sample++;//left
-			*dest_sample++ = *source_sample++;//right
-			++sound->running_sample_index;
-		}
-
-		// region 2
-		DWORD region2_sample_count = region2_size / sound->bytes_per_sample;
-		dest_sample = (s16*) region2;
-		for (DWORD sample_index = 0; sample_index < region2_sample_count; ++sample_index) {
-			*dest_sample++ = *source_sample++;//left
-			*dest_sample++ = *source_sample++;//right
-			++sound->running_sample_index;
-		}
-
-		VFUNC(sound->secondary_buffer, Unlock) (SELF(sound->secondary_buffer) region1, region1_size, region2, region2_size);
-	}
+static bool win32_reset_sound_buffer(win32_sound_output_t* sound) {
+    IDirectSoundBuffer* buffer = sound->secondary_buffer;
+    DWORD status;
+    if (FAILED(VFUNC(buffer, GetStatus)(SELF(buffer) &status))) return false;
+    if ((status & DSBSTATUS_BUFFERLOST) && FAILED(CALL_NO_ARGS(buffer, Restore))) return false;
+    if (FAILED(CALL_NO_ARGS(buffer, Stop))) return false;
+    if (FAILED(VFUNC(buffer, SetCurrentPosition)(SELF(buffer) 0))) return false;
+    return SUCCEEDED(win32_write_sound(sound, 0, sound->secondary_buffer_size, NULL));
 }
 
-static void win32_produce_sound_for_frame(app_state_t* app_state, win32_sound_output_t* sound, game_sound_buffer_t* game_sound_buffer, s64 flip_clock) {
-	float from_begin_to_audio_seconds = get_seconds_elapsed(flip_clock, get_clock());
-//	printf("from_begin_to_audio_seconds = %g\n", from_begin_to_audio_seconds);
+static bool win32_get_sound_cursors(win32_sound_output_t* sound, s64* safe_write_frame) {
+    DWORD play, write;
+    IDirectSoundBuffer* buffer = sound->secondary_buffer;
+    if (FAILED(VFUNC(buffer, GetCurrentPosition)(SELF(buffer) &play, &write))) return false;
 
-	// NOTE: Computing where to write into the sound buffer
-	DWORD play_cursor;
-	DWORD write_cursor;
+    s64 now = get_clock();
+    // The ring is one second long. After a full revolution the modulo cursors
+    // cannot tell us how much data was consumed; re-prime the stream.
+    if (now - sound->cursor_clock >= performance_counter_frequency) return false;
+    sound->cursor_clock = now;
+    u32 align = sound->bytes_per_sample;
+    u32 ring_bytes = sound->secondary_buffer_size;
+    s64 ring_frames = ring_bytes / align;
+    s64 previous = sound->play_frame % ring_frames;
+    sound->play_frame += (play / align + ring_frames - previous) % ring_frames;
+    DWORD committed_bytes = (write + ring_bytes - play) % ring_bytes;
+    *safe_write_frame = sound->play_frame + (play % align + committed_bytes + align - 1) / align;
+    return true;
+}
 
-	if (VFUNC(sound->secondary_buffer, GetCurrentPosition) (SELF(sound->secondary_buffer) &play_cursor, &write_cursor) == DS_OK) {
+void win32_produce_sound_for_frame(app_state_t* app_state) {
+    win32_sound_output_t* sound = &app_state->win32.sound_output;
+    IDirectSoundBuffer* buffer = sound->secondary_buffer;
+    if (!buffer) return;
 
-		/*
-		We define a safety value that is the number of samples we think
-		our game update loop may vary by (let's say up to 2ms).
+    u32 align = sound->bytes_per_sample;
+    s64 ring_frames = sound->secondary_buffer_size / align;
+    // Keep two game ticks beyond the device's safe write cursor (40 ms at
+    // 50 Hz). This covers an alternating two/three-refresh cadence at 120 Hz.
+    // The debug frequency slider also allows very slow ticks. The frame
+    // limiter services audio during those waits at least once per 20 ms sleep.
+    s64 hz = MAX(app_state->target_game_hz, 50);
+    s64 lead = (2 * sound->samples_per_second + hz - 1) / hz;
+    s64 safe = 0;
+    if (sound->playing && !win32_get_sound_cursors(sound, &safe)) sound->playing = false;
+    if (!sound->playing) {
+        if (!win32_reset_sound_buffer(sound)) return;
+        sound->play_frame = 0;
+        sound->next_write_frame = 0;
+    }
 
-		When we wake up to write audio, we will look and see what the play
-		cursor position is and wel will forecast ahead where we think the
-		play cursor will be on the next frame boundary.
+    s64 start = MAX(sound->next_write_frame, safe);
+    s64 end = MIN(safe + lead, sound->play_frame + ring_frames - 1);
+    if (start >= end) return;
+    u32 frames = (u32)(end - start);
+    // On a failed lock/unlock/play we re-prime with the same mixed PCM.
+    // The mixer advances the voices and decoder, so do not generate it twice.
+    frames = MAX(frames, sound->pending_frames);
+    game_sound_buffer_t mix = app_state->game.sound_buffer;
+    if (frames > sound->pending_frames) {
+        mix.samples += 2 * sound->pending_frames;
+        mix.sample_count = frames - sound->pending_frames;
+        game_get_sound_samples(&mix);
+        sound->pending_frames = frames;
+    }
 
-		We will then look to see if the write cursor is before that
-		by at least our safety value.
-		If it is, the target fill position is that frame boundary plus one frame.
-		This gives us perfect audio sync in the case of a card that
-		has low latency.
-
-		If the write cursor is _after_ the next frame boundary,
-		then we assume we can never sync the audio perfectly, so we will
-		write one frame's worth of audio plus the safety margin's worth
-		of guard samples.
-		*/
-		if (!sound->is_valid) {
-			sound->running_sample_index = write_cursor / sound->bytes_per_sample;
-			sound->is_valid = true;
-		}
-		DWORD byte_to_lock = sound->running_sample_index * sound->bytes_per_sample %
-		                     sound->secondary_buffer_size;
-
-		DWORD expected_sound_bytes_per_frame = (DWORD)((float)(sound->samples_per_second*sound->bytes_per_sample) / app_state->target_game_hz);
-		float seconds_left_until_flip = app_state->target_seconds_per_frame - from_begin_to_audio_seconds;
-		DWORD expected_bytes_until_flip = (DWORD) (seconds_left_until_flip/app_state->target_seconds_per_frame * ((float)expected_sound_bytes_per_frame));
-		DWORD expected_frame_boundary_byte = play_cursor + expected_bytes_until_flip;
-		DWORD unwrapped_write_cursor = (write_cursor > play_cursor) ? write_cursor : write_cursor + sound->secondary_buffer_size;
-		ASSERT(unwrapped_write_cursor >= play_cursor);
-
-		DWORD audio_latency_bytes = unwrapped_write_cursor - play_cursor;
-		float audio_latency_seconds = ((float)audio_latency_bytes / (float)sound->bytes_per_sample) /
-		                        (float)sound->samples_per_second;
-
-		// TODO: this doesn't seem to be right. How to detect that the latency is 'low enough'?
-		bool audio_card_is_low_latency = (audio_latency_bytes + sound->safety_bytes < expected_sound_bytes_per_frame);
-
-		DWORD target_cursor;
-		if (audio_card_is_low_latency) {
-			target_cursor = expected_frame_boundary_byte + expected_sound_bytes_per_frame + sound->safety_bytes;
-		} else {
-			target_cursor = write_cursor + expected_sound_bytes_per_frame + sound->safety_bytes;
-		}
-		target_cursor %= sound->secondary_buffer_size;
-
-		DWORD bytes_to_write = 0;
-		if (byte_to_lock > target_cursor) {
-			bytes_to_write = (sound->secondary_buffer_size - byte_to_lock) + target_cursor;
-		} else {
-			bytes_to_write = target_cursor - byte_to_lock;
-		}
-
-		// Determine how many audio samples we will ask the game to give us back.
-		game_sound_buffer->sample_count = bytes_to_write / sound->bytes_per_sample;
-
-		game_get_sound_samples(game_sound_buffer);
-
-		win32_fill_sound_buffer(sound, byte_to_lock, bytes_to_write, game_sound_buffer);
-#if HANDMADE_INTERNAL
-		//			printf("audio_latency_bytes = %d, audio_latency_seconds = %.3f\n",
-//			 audio_latency_bytes, audio_latency_seconds);
-
-			Win32_Debug_Time_Marker& marker = debug_time_markers[debug_time_marker_index];
-			marker.output_play_cursor = play_cursor;
-			marker.output_write_cursor = write_cursor;
-			marker.output_location = byte_to_lock;
-			marker.output_byte_count = bytes_to_write;
-			marker.expected_flip_play_cursor = expected_frame_boundary_byte;
-#endif
-	} else {
-		sound->is_valid = false;
-	}
+    if (sound->playing) {
+        // Decoding may have stalled. Never lock bytes the driver has since claimed.
+        if (!win32_get_sound_cursors(sound, &safe)) {
+            sound->playing = false;
+            return;
+        }
+        start = MAX(start, safe);
+        if (start + frames > sound->play_frame + ring_frames - 1) {
+            sound->playing = false;
+            return;
+        }
+    }
+    DWORD offset = (DWORD)(start % ring_frames) * align;
+    if (FAILED(win32_write_sound(sound, offset, frames * align, (const u8*)app_state->game.sound_buffer.samples))) {
+        sound->playing = false;
+        return;
+    }
+    if (!sound->playing) {
+        if (FAILED(VFUNC(buffer, Play)(SELF(buffer) 0, 0, DSBPLAY_LOOPING))) return;
+        sound->cursor_clock = get_clock();
+        sound->playing = true;
+    }
+    sound->next_write_frame = start + frames;
+    sound->pending_frames = 0;
 }

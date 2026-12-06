@@ -1,7 +1,7 @@
 
 
-static inline void set_def_bande(s32 index, s16 field_0, u8 field_2, u8 field_4, u8 field_6) {
-    def_bande_t def = {field_0, field_2, field_4, field_6};
+static inline void set_def_bande(s32 index, s16 length, u8 camera_divisor, u8 drift_step_16, u8 scroll_mode) {
+    def_bande_t def = {length, camera_divisor, drift_step_16, scroll_mode};
     Def_Bande[index] = def;
 }
 
@@ -90,11 +90,11 @@ void Init_Bande(u8 fnd, s16 width, s16 height, u8* source_buf, u8* dest_buf) {
         def_bande_t* def_bande = Def_Bande + 3000 * (num_world - 1) + 300 * Num_Fond + i;
         bande_t* bande = Bande + i;
         bande->length = def_bande->length;
-        bande->field_8 = def_bande->field_2;
-        bande->field_9 = def_bande->field_4;
-        bande->field_4 = def_bande->field_6;
-        bande->field_6 = 0;
-        bande->field_14 = 0;
+        bande->camera_divisor = def_bande->camera_divisor;
+        bande->drift_step_16 = def_bande->drift_step_16;
+        bande->scroll_mode = def_bande->scroll_mode;
+        bande->scroll_offset = 0;
+        bande->drift_phase_16 = 0;
         bande->offset = cumulative_length;
         u8 type_scroll = Type_Scroll[10 * (num_world - 1) + Num_Fond];
         if (type_scroll == 0 || type_scroll == 2) {
@@ -150,26 +150,22 @@ void Display_Back_Screen(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2
         }
         for (s32 i = 0; i < NbBande; ++i) {
             bande_t* bande = Bande + i;
-            u8* source_buffer_pos = bande->source_buffer_pos + bande->field_6 + w1;
+            u8* source_buffer_pos = bande->source_buffer_pos + bande->scroll_offset + w1;
             u8* dest_buffer_pos = bande->draw_buffer_pos - SCREEN_WIDTH * v68 + w1;
-            s32 draw_height = bande->length;
             s32 v34 = bande->offset - v68;
             s32 v36 = bande->length + v34;
             if (v34 < 0 && v36 > 0 && bande->length != 0) {
-                draw_height = v36;
                 dest_buffer_pos -= SCREEN_WIDTH * v34;
                 source_buffer_pos -= plan_width * v34;
                 v34 = 0;
             }
-            if (y < v36 && v34 < h2) {
-                if (y <= v34) {
-                    if (h2 < v36) {
-                        draw_height = h2 - v34;
-                    }
-                    Copy_Plan0_To_Buf(source_buffer_pos - BufferNormalDeplt, dest_buffer_pos, plan_width, draw_height, w2 - w1);
-                } else {
-                    Copy_Plan0_To_Buf(source_buffer_pos + (y - v34) * plan_width - BufferNormalDeplt, dest_buffer_pos + SCREEN_WIDTH * (y - v34), plan_width, draw_height - (y - v34), w2 - w1);
-                }
+            s32 copy_y1 = MAX(y, v34);
+            s32 copy_y2 = MIN(h2, v36);
+            if (copy_y1 < copy_y2) {
+                s32 source_y = copy_y1 - v34;
+                Copy_Plan0_To_Buf(source_buffer_pos + source_y * plan_width - BufferNormalDeplt,
+                                  dest_buffer_pos + source_y * SCREEN_WIDTH,
+                                  plan_width, copy_y2 - copy_y1, w2 - w1);
             }
         }
         plan_width /= 2;
@@ -177,7 +173,7 @@ void Display_Back_Screen(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2
             def_sprite_t* sprite = Sprite + i;
             bande_t* bande = Bande + sprite->bande_index;
             if (bande->length != 0) {
-                s32 source_x = sprite->x - bande->field_6;
+                s32 source_x = sprite->x - bande->scroll_offset;
                 if (source_x > SCREEN_WIDTH) {
                     source_x -= plan_width;
                 }
@@ -201,11 +197,11 @@ void Display_Back_Screen(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2
         // type_scroll == 1
         for (s32 i = 0; i < NbBande; ++i) {
             bande_t* bande = Bande + i;
-            s16 v24_4 = plan_height - bande->field_6 - h1;
+            s16 v24_4 = plan_height - bande->scroll_offset - h1;
             if (bande->offset + bande->length > w1 && bande->offset < w2) {
                 if (bande->length != 0) {
                     s32 v67 = bande->length;
-                    u8* source_buffer_pos = bande->source_buffer_pos + bande->field_6 * plan_width + h1 * plan_width;
+                    u8* source_buffer_pos = bande->source_buffer_pos + bande->scroll_offset * plan_width + h1 * plan_width;
                     u8* dest_buffer_pos = bande->draw_buffer_pos + SCREEN_WIDTH * h1;
                     if (bande->offset + bande->length <= w2) {
                         if (bande->offset < w1) {
@@ -221,7 +217,7 @@ void Display_Back_Screen(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2
                         v67 = w2 - w1;
                     }
                     s32 v14 = h2 - h1;
-                    s32 v15 = plan_height - bande->field_6 - h1;
+                    s32 v15 = plan_height - bande->scroll_offset - h1;
                     if (v15 > v14) {
                         v15 = v14;
                     }
@@ -252,7 +248,7 @@ void Display_Back_Screen(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2
             def_sprite_t* sprite = Sprite + i;
             bande_t* bande = Bande + sprite->bande_index;
             if (bande->length != 0) {
-                s32 source_y = sprite->y - bande->field_6;
+                s32 source_y = sprite->y - bande->scroll_offset;
                 if (source_y > SCREEN_HEIGHT) {
                     source_y -= plan_height;
                 }
@@ -276,100 +272,168 @@ void Display_Back_Screen(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2
 
 //784A8
 void Display_Sprite_On_Front(s16 plan_width, s16 plan_height, s16 w1, s16 h1, s16 w2, s16 h2) {
-    print_once("Not implemented: Display_Sprite_On_Front"); //stub
-}
-
-//787E8
-void Calcul_Deplacement_Bande(s16 x, s16 plan_width, s16 plan_height) {
-    s32 v17 = 0; // y something?
     u8 type_scroll = Type_Scroll[10 * (num_world - 1) + Num_Fond];
-    if (type_scroll != 0) {
-        if (type_scroll == 1) {
-            for (s32 i = 0; i < NbBande; ++i) {
-                bande_t* bande = Bande + i;
-                if (bande->length != 0) {
-                    if (bande->field_4 != 0) {
-                        if (bande->field_4 == 1 || bande->field_4 == 4) {
-                            bande->field_14 = (bande->field_9 + bande->field_14) % (16 * plan_height);
-                            if (bande->field_4 != 1) {
-                                bande->field_6 = (ymap + plan_height * bande->field_8) / bande->field_8 % plan_height;
-                                bande->field_6 += bande->field_14 >> 4;
-                                bande->field_6 = bande->field_6 % plan_height;
-                            } else {
-                                bande->field_6 = bande->field_14 >> 4;
-                            }
-                        } else if (bande->field_4 == 2 || bande->field_4 == 5) {
-                            if (bande->field_9 > bande->field_14) {
-                                bande->field_14 += 16 * plan_height;
-                            }
-                            bande->field_14 -= bande->field_9;
-                            if (bande->field_4 != 2) {
-                                bande->field_6 = (ymap + plan_height * bande->field_8) / bande->field_8 % plan_height;
-                                bande->field_6 += bande->field_14 >> 4;
-                                bande->field_6 = bande->field_6 % plan_height;
-                            } else {
-                                bande->field_6 = bande->field_14 >> 4;
-                            }
-                        }
-                    } else {
-                        bande->field_6 = (ymap + plan_height * bande->field_8) / bande->field_8 % plan_height;
-                    }
-                } else {
-                    bande->field_6 = (2 * ymap) % plan_height;
+    if (type_scroll == 0 || type_scroll == 2) {
+        plan_width /= 2;
+        s32 sprite_bottom = 2 * (ymapmax - ymap) + SCREEN_HEIGHT;
+
+        for (s32 i = 0; i < NbSprite; ++i) {
+            def_sprite_t* sprite = Sprite + i;
+            bande_t* bande = Bande + sprite->bande_index;
+            if (bande->length == 0) {
+                sprite_t* scroll_diff_sprite = ScrollDiffSprites->sprites + (i + 1);
+                u8* image_data = ScrollDiffSprites->img_buffer + scroll_diff_sprite->offset_in_atlas;
+                vec2b_t size = {scroll_diff_sprite->outer_width, scroll_diff_sprite->outer_height};
+                s32 sprite_x = sprite->x - bande->scroll_offset;
+                s32 sprite_y = sprite_bottom - scroll_diff_sprite->outer_height;
+
+                if (sprite_x > SCREEN_WIDTH) {
+                    sprite_x -= plan_width;
+                }
+                if (sprite_x + scroll_diff_sprite->outer_width > w1) {
+                    DrawSpriteDiffNormal(sprite_x, sprite_y, size, Scroll_Masque[i + 1], draw_buffer, image_data);
+                }
+
+                sprite_x += plan_width;
+                if (sprite_x < w2) {
+                    DrawSpriteDiffNormal(sprite_x, sprite_y, size, Scroll_Masque[i + 1], draw_buffer, image_data);
                 }
             }
         }
     } else {
-        // type_scroll == 0
-        plan_width /= 2;
-        if (NbBande != 0) {
-            for (s32 i = 0; i < NbBande; ++i) {
-                bande_t* bande = Bande + i;
-                if (bande->length != 0) {
-                    if (bande->field_4 != 0) {
-                        if (bande->field_4 == 1 || bande->field_4 == 4) {
-                            bande->field_14 = (bande->field_9 + bande->field_14) % (16 * plan_width);
-                            if (bande->field_4 != 1) {
-                                bande->field_6 = (x + plan_width * bande->field_8) / bande->field_8 % plan_width;
-                                bande->field_6 += bande->field_14 >> 4;
-                                bande->field_6 = bande->field_6 % plan_width;
-                            } else {
-                                bande->field_6 = bande->field_14 >> 4;
-                            }
-                        } else if (bande->field_4 == 2 || bande->field_4 == 5) {
-                            if (bande->field_9 > bande->field_14) {
-                                bande->field_14 += 16 * plan_width;
-                            }
-                            bande->field_14 -= bande->field_9;
-                            if (bande->field_4 != 2) {
-                                bande->field_6 = (x + plan_width * bande->field_8) / bande->field_8 % plan_width;
-                                bande->field_6 += bande->field_14 >> 4;
-                                bande->field_6 = bande->field_6 % plan_width;
-                            } else {
-                                bande->field_6 = bande->field_14 >> 4;
-                            }
-                        }
-                    } else {
-                        bande->field_6 = (x + plan_width * bande->field_8) / bande->field_8 % plan_width;
-                    }
-                } else {
-                    bande->field_6 = (2 * x) % plan_width;
+        for (s32 i = 0; i < NbSprite; ++i) {
+            def_sprite_t* sprite = Sprite + i;
+            bande_t* bande = Bande + sprite->bande_index;
+            if (bande->length == 0) {
+                sprite_t* scroll_diff_sprite = ScrollDiffSprites->sprites + (i + 1);
+                u8* image_data = ScrollDiffSprites->img_buffer + scroll_diff_sprite->offset_in_atlas;
+                vec2b_t size = {scroll_diff_sprite->outer_width, scroll_diff_sprite->outer_height};
+                s32 sprite_y = sprite->y - bande->scroll_offset;
+
+                if (sprite_y > SCREEN_HEIGHT) {
+                    sprite_y -= plan_height;
+                }
+                if (sprite_y + scroll_diff_sprite->outer_height > h1) {
+                    DrawSpriteDiffNormal(sprite->x, sprite_y, size, Scroll_Masque[i + 1], draw_buffer, image_data);
+                }
+
+                sprite_y += plan_height;
+                if (sprite_y < h2) {
+                    DrawSpriteDiffNormal(sprite->x, sprite_y, size, Scroll_Masque[i + 1], draw_buffer, image_data);
                 }
             }
         }
-        if (num_world == world_5_cave && num_level == 10) {
-            Do_Effet_Chaleur(plan_width, plan_height);
+    }
+}
+
+static s16 combined_band_scroll(const bande_t* band, s32 camera, s32 extent) {
+    s32 divisor = band->camera_divisor;
+#ifdef FIX_BACKGROUND_SCROLL_JITTER
+    // Express both terms in units of 1 / (16 * divisor) pixels. Equal and
+    // opposite camera motion and drift then cancel before either loses precision.
+    s32 units_per_pixel = 16 * divisor;
+    s32 period = extent * units_per_pixel;
+    s32 position = (camera * 16 + band->drift_phase_16 * divisor) % period;
+    if (position < 0) {
+        position += period;
+    }
+    return position / units_per_pixel;
+#else
+    // DOS rounds camera parallax and drift independently to whole pixels.
+    s32 camera_offset = (camera + extent * divisor) / divisor % extent;
+    return (camera_offset + (band->drift_phase_16 >> 4)) % extent;
+#endif
+}
+
+//787E8
+void CalCul_Deplacement_Bande(s16 x, s16 plan_width, s16 plan_height) {
+    u8 type_scroll = Type_Scroll[10 * (num_world - 1) + Num_Fond];
+    s32 camera, extent;
+    if (type_scroll == 0) {
+        camera = x;
+        extent = plan_width / 2; // Each background row contains two copies for wrapping.
+    } else if (type_scroll == 1) {
+        camera = ymap;
+        extent = plan_height;
+    } else {
+        return;
+    }
+
+    for (s32 i = 0; i < NbBande; ++i) {
+        bande_t* bande = Bande + i;
+        if (bande->length == 0) {
+            bande->scroll_offset = (2 * camera) % extent;
+            continue;
         }
+
+        switch (bande->scroll_mode) {
+            case 0:
+                bande->scroll_offset = (camera + extent * bande->camera_divisor) / bande->camera_divisor % extent;
+                continue;
+            case 1:
+            case 4:
+                bande->drift_phase_16 = (bande->drift_phase_16 + bande->drift_step_16) % (16 * extent);
+                break;
+            case 2:
+            case 5:
+                if (bande->drift_phase_16 < bande->drift_step_16) {
+                    bande->drift_phase_16 += 16 * extent;
+                }
+                bande->drift_phase_16 -= bande->drift_step_16;
+                break;
+            default:
+                continue;
+        }
+
+        if (bande->scroll_mode == 4 || bande->scroll_mode == 5) {
+            bande->scroll_offset = combined_band_scroll(bande, camera, extent);
+        } else {
+            bande->scroll_offset = bande->drift_phase_16 >> 4;
+        }
+    }
+
+    if (type_scroll == 0 && num_world == world_5_cave && num_level == 10) {
+        Do_Effet_Chaleur(extent, plan_height);
     }
 }
 
 //78C14
 void Init_Effet_Chaleur(s16 width, s16 height, u8* source_buf, u8* dest_buf) {
-    print_once("Not implemented: Init_Effet_Chaleur"); //stub
+    NbBande = height;
+    for (s32 i = 0; i < NbBande; ++i) {
+        bande_t* bande = Bande + i;
+        bande->length = 1;
+        bande->offset = (s16)i;
+        bande->scroll_mode = 0;
+        bande->scroll_offset = 0;
+        bande->camera_divisor = 2;
+        bande->drift_step_16 = 0;
+        bande->source_buffer_pos = source_buf + i * width;
+        bande->draw_buffer_pos = dest_buf + i * SCREEN_WIDTH;
+        bande->drift_phase_16 = 0;
+    }
+    NbSprite = 0;
 }
 
 //78CA8
-void Do_Effet_Chaleur(s16 a1, s16 a2) {
-    print_once("Not implemented: Do_Effet_Chaleur"); //stub
+void Do_Effet_Chaleur(s16 width, s16 height) {
+    s16 parallax_y = MIN(ymap >> 2, height - (SCREEN_HEIGHT + 1));
+    s16 first_band = Get_PosLave_Y() - ymap + parallax_y - 20;
+
+    if (!gele) {
+        heat_wave_phase = (heat_wave_phase + 1) & 0x0F;
+    }
+
+    u8 phase = heat_wave_phase;
+    s32 falloff = 90;
+    s32 end_band = MIN((s32)height, first_band + 90);
+    for (s32 i = first_band; i < end_band; ++i) {
+        falloff = MAX(falloff - 1, 16);
+        if (i > 0) {
+            s32 offset = (heat_wave_offsets[phase] << 4) / falloff;
+            Bande[i].scroll_offset = (Bande[i].scroll_offset + width + offset) % width;
+        }
+        phase = (phase + 1) & 0x0F;
+    }
 }
 

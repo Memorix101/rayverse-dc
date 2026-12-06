@@ -132,6 +132,16 @@ void DO_MEDAILLONS(void) {
     }
 }
 
+static void make_save_slot_stage_name(char* dest, const char* save_name) {
+    s32 dest_index = 0;
+    dest[dest_index++] = '/';
+    for (s32 i = 0; i < 3 && save_name[i] != '\0'; ++i) {
+        dest[dest_index++] = save_name[i];
+    }
+    dest[dest_index++] = '/';
+    dest[dest_index] = '\0';
+}
+
 //67D50
 void INIT_LEVEL_STAGE_NAME(void) {
     memcpy(text_to_display[0].text, t_world_info[num_world_choice].text, 48);
@@ -182,13 +192,13 @@ void INIT_WORLD_STAGE_NAME(void) {
                     strcpy(text_to_display[2].text, language_txt[161]); // /password/
                 } break;
                 case 1: {
-                    strncpy(text_to_display[2].text, save_ray[0], 4);
+                    make_save_slot_stage_name(text_to_display[2].text, save_ray[0]);
                 } break;
                 case 2: {
-                    strncpy(text_to_display[2].text, save_ray[1], 4);
+                    make_save_slot_stage_name(text_to_display[2].text, save_ray[1]);
                 } break;
                 case 3: {
-                    strncpy(text_to_display[2].text, save_ray[2], 4);
+                    make_save_slot_stage_name(text_to_display[2].text, save_ray[2]);
                 } break;
                 default: break;
             }
@@ -215,7 +225,7 @@ void INIT_STAGE_NAME(void) {
     text_to_display[1].ypos = 250;
     text_to_display[1].field_D5 = 0;
     text_to_display[1].is_fond = 0;
-    text_to_display[3].xpos = 150;
+    text_to_display[3].xpos = 160;
     text_to_display[3].ypos = -50;
     text_to_display[3].field_D5 = 0;
     text_to_display[3].is_fond = 0;
@@ -231,12 +241,217 @@ void CHANGE_STAGE_NAMES(void) {
     }
 }
 
+static s32 capture_stage_name(
+    char* dest,
+    s32 dest_capacity,
+    const char* source,
+    s32 position_capacity
+) {
+    s32 length = 0;
+    const s32 max_length = MIN(dest_capacity - 1, position_capacity);
+    while (length < max_length && source[length] != '\0') {
+        dest[length] = source[length];
+        ++length;
+    }
+    dest[length] = '\0';
+    return length;
+}
+
+static s32 stage_name_glyph_advance(u8 font_size, s32 num_let, s32 char_spacing) {
+    s32 sprite_index = num_let;
+    obj_t* font = NULL;
+    s32 sprite_count = 0;
+
+    if (num_let <= 0 || num_let >= 1000) {
+        return 0;
+    }
+    if (font_size <= 1) {
+        if (font_size == 1) {
+            sprite_index += 41;
+        }
+        font = alpha2;
+        sprite_count = alpha2_sprite_count;
+    } else if (font_size == 2) {
+        font = alpha;
+        sprite_count = alpha_sprite_count;
+    }
+
+    if (font == NULL || font->sprites == NULL ||
+        sprite_index < 0 || sprite_index >= sprite_count) {
+        return 0;
+    }
+
+    sprite_t* sprite = &font->sprites[sprite_index];
+    return (sprite->sprite_pos & 0x0f) + sprite->inner_width - char_spacing;
+}
+
+static s32 init_stage_name_animation(
+    const display_item_t* source,
+    char* captured_text,
+    s32 captured_capacity,
+    s32* positions_x,
+    s32* positions_y,
+    s32* speeds_x,
+    s32* speeds_y,
+    s32 position_capacity,
+    s32 space_width,
+    s32 char_spacing
+) {
+    const s32 length = capture_stage_name(
+        captured_text,
+        captured_capacity,
+        source->text,
+        position_capacity
+    );
+    const s32 half_length = length / 2;
+    s32 current_x = source->xpos;
+
+    for (s32 i = 0; i < length; ++i) {
+        const u8 c = (u8)captured_text[i];
+        const s32 num_let = deter_num_let(c, captured_text + i + 1);
+
+        if (c == '/') {
+            current_x = source->xpos -
+                calc_largmax_text(source->text, (s16)i, (s16)space_width, (s16)char_spacing, source->font_size) / 2;
+            continue;
+        }
+        if (c == ' ') {
+            current_x += space_width;
+            continue;
+        }
+        if (num_let == 0) {
+            continue;
+        }
+
+        positions_x[i] = current_x * 16;
+        positions_y[i] = source->ypos * 16;
+
+        /* The original divides by half the complete wrapped string length.
+         * Normal stage names always contain at least the two '/' delimiters;
+         * retain a safe fallback for malformed one-character text. */
+        do {
+            const s32 spread = half_length != 0
+                ? ((i - half_length) * 32) / half_length
+                : 0;
+            speeds_x[i] = spread + (s16)myRand(32) - 16;
+        } while (speeds_x[i] == 0);
+
+        speeds_y[i] = -16 - (s16)myRand(32);
+        current_x += stage_name_glyph_advance(source->font_size, num_let, char_spacing);
+    }
+
+    return length;
+}
+
+static bool stage_name_is_moving_glyph(char c) {
+    return c != '/' && c != ' ';
+}
+
+static void update_bouncing_stage_name(
+    const char* text,
+    s32 length,
+    s32* positions_x,
+    s32* positions_y,
+    s32* speeds_x,
+    s32* speeds_y,
+    s32 bounce_right,
+    bool* all_outside
+) {
+    const s32 floor_y = SCREEN_HEIGHT * 16;
+    const s32 visible_left = -20 * 16;
+    const s32 visible_right = SCREEN_WIDTH * 16;
+
+    for (s32 i = 0; i < length; ++i) {
+        if (!stage_name_is_moving_glyph(text[i])) {
+            continue;
+        }
+
+        const s32 old_speed_y = speeds_y[i];
+        positions_y[i] += old_speed_y;
+        if (positions_y[i] >= floor_y) {
+            const s32 speed_magnitude = Abs(old_speed_y);
+            positions_y[i] = floor_y;
+            if (speed_magnitude < 8) {
+                speeds_y[i] = -64 - (s16)myRand(32);
+            } else {
+                speeds_y[i] = -old_speed_y;
+            }
+        }
+        ++speeds_y[i];
+        positions_x[i] += speeds_x[i];
+
+        if (positions_x[i] <= 0 || positions_x[i] >= bounce_right) {
+            speeds_x[i] = -speeds_x[i];
+            continue;
+        }
+        if (positions_x[i] > visible_left && positions_x[i] < visible_right) {
+            *all_outside = false;
+        }
+    }
+}
+
+static void launch_stage_name_outward(
+    const char* text,
+    s32 length,
+    const s32* positions_x,
+    const s32* positions_y,
+    s32* speeds_x,
+    s32* speeds_y
+) {
+    const s32 center_x = (SCREEN_WIDTH / 2) * 16;
+    const s32 center_y = (SCREEN_HEIGHT / 2) * 16;
+
+    for (s32 i = 0; i < length; ++i) {
+        if (!stage_name_is_moving_glyph(text[i])) {
+            continue;
+        }
+
+        s32 delta_x = positions_x[i] - center_x;
+        const s32 delta_y = positions_y[i] - center_y;
+        s32 divisor = MAX(Abs(delta_x), Abs(delta_y));
+        if (divisor == 0) {
+            /* The PC routine would divide by zero here.  Its real names do
+             * not place a glyph exactly at the screen center, but malformed
+             * or localized data should still leave the map recoverable. */
+            delta_x = 1;
+            divisor = 1;
+        }
+        const s32 magnitude = (s16)myRand(64) + 32;
+        speeds_x[i] = delta_x * magnitude / divisor;
+        speeds_y[i] = delta_y * magnitude / divisor;
+    }
+}
+
+static void update_departing_stage_name(
+    const char* text,
+    s32 length,
+    s32* positions_x,
+    s32* positions_y,
+    const s32* speeds_x,
+    const s32* speeds_y,
+    bool* all_outside
+) {
+    const s32 offscreen_margin = 20 * 16;
+    const s32 right = SCREEN_WIDTH * 16;
+    const s32 bottom = SCREEN_HEIGHT * 16;
+
+    for (s32 i = 0; i < length; ++i) {
+        if (!stage_name_is_moving_glyph(text[i])) {
+            continue;
+        }
+
+        positions_x[i] += speeds_x[i];
+        positions_y[i] += speeds_y[i];
+        if (positions_x[i] > -offscreen_margin && positions_x[i] < right &&
+            positions_y[i] > -offscreen_margin && positions_y[i] < bottom) {
+            *all_outside = false;
+        }
+    }
+}
+
 //68208
 void DO_STAGE_NAMES(void) {
-    if (ModeAutoJumelle) {
-        // World map idle animation with letters bouncing everywhere
-        //stub
-    } else {
+    if (!ModeAutoJumelle) {
         if (text_to_display[0].xpos > 160) {
             text_to_display[0].xpos -= 6;
             text_to_display[0].centered_x_pos -= 6;
@@ -253,16 +468,124 @@ void DO_STAGE_NAMES(void) {
             text_to_display[3].ypos -= 2;
             text_to_display[3].centered_y_pos -= 2;
         }
+    } else if (PositionStageNameCalcule == 0) {
+        CouleurStageNameLevel = (u8)text_to_display[0].color;
+        TailleStageNameLevel = text_to_display[0].font_size;
+        LongueurStageNameLevel = init_stage_name_animation(
+            &text_to_display[0],
+            TexteStageNameLevel,
+            COUNT(TexteStageNameLevel),
+            PositionXStageNameLevel,
+            PositionYStageNameLevel,
+            VitesseXStageNameLevel,
+            VitesseYStageNameLevel,
+            COUNT(VitesseXStageNameLevel),
+            8,
+            1
+        );
+
+        CouleurStageNameWorld = (u8)text_to_display[2].color;
+        TailleStageNameWorld = text_to_display[2].font_size;
+        LongueurStageNameWorld = init_stage_name_animation(
+            &text_to_display[2],
+            TexteStageNameWorld,
+            COUNT(TexteStageNameWorld),
+            PositionXStageNameWorld,
+            PositionYStageNameWorld,
+            VitesseXStageNameWorld,
+            VitesseYStageNameWorld,
+            COUNT(VitesseXStageNameWorld),
+            10,
+            3
+        );
+
+        PositionStageNameCalcule = 1;
+        strcpy(text_to_display[3].text, text_to_display[2].text);
+        text_to_display[3].color = text_to_display[2].color;
+        text_to_display[2].xpos = 450;
+        text_to_display[2].ypos = 30;
+        strcpy(text_to_display[1].text, text_to_display[0].text);
+        text_to_display[1].color = text_to_display[0].color;
+        text_to_display[0].xpos = 450;
+        text_to_display[0].ypos = 193;
     }
 
-    switch(PositionStageNameCalcule) {
+    switch (PositionStageNameCalcule) {
         case 1: {
-            //stub
+            bool all_outside = true;
+            /* The 15/10-pixel right insets are the PC glyph extents encoded
+             * by 0x1310 and 0x1360, not general viewport margins.  PS1 uses
+             * a 240-line layout and omits this exploded-letter presentation. */
+            update_bouncing_stage_name(
+                TexteStageNameWorld,
+                LongueurStageNameWorld,
+                PositionXStageNameWorld,
+                PositionYStageNameWorld,
+                VitesseXStageNameWorld,
+                VitesseYStageNameWorld,
+                (SCREEN_WIDTH - 15) * 16,
+                &all_outside
+            );
+            update_bouncing_stage_name(
+                TexteStageNameLevel,
+                LongueurStageNameLevel,
+                PositionXStageNameLevel,
+                PositionYStageNameLevel,
+                VitesseXStageNameLevel,
+                VitesseYStageNameLevel,
+                (SCREEN_WIDTH - 10) * 16,
+                &all_outside
+            );
+            if (all_outside) {
+                PositionStageNameCalcule = 0;
+            }
         } break;
-
+        case 2:
+            launch_stage_name_outward(
+                TexteStageNameWorld,
+                LongueurStageNameWorld,
+                PositionXStageNameWorld,
+                PositionYStageNameWorld,
+                VitesseXStageNameWorld,
+                VitesseYStageNameWorld
+            );
+            launch_stage_name_outward(
+                TexteStageNameLevel,
+                LongueurStageNameLevel,
+                PositionXStageNameLevel,
+                PositionYStageNameLevel,
+                VitesseXStageNameLevel,
+                VitesseYStageNameLevel
+            );
+            PositionStageNameCalcule = 3;
+            break;
+        case 3: {
+            bool all_outside = true;
+            update_departing_stage_name(
+                TexteStageNameWorld,
+                LongueurStageNameWorld,
+                PositionXStageNameWorld,
+                PositionYStageNameWorld,
+                VitesseXStageNameWorld,
+                VitesseYStageNameWorld,
+                &all_outside
+            );
+            update_departing_stage_name(
+                TexteStageNameLevel,
+                LongueurStageNameLevel,
+                PositionXStageNameLevel,
+                PositionYStageNameLevel,
+                VitesseXStageNameLevel,
+                VitesseYStageNameLevel,
+                &all_outside
+            );
+            if (all_outside) {
+                PositionStageNameCalcule = 0;
+            }
+        } break;
+        default:
+            break;
     }
-
-    print_once("Not implemented: DO_STAGE_NAMES"); //stub
 }
 
 //68BC0
@@ -379,16 +702,12 @@ void INIT_CHEMIN(void) {
 
     INIT_PASTILLES_SAUVE();
     INIT_STAGE_NAME();
-
-    // Added: unlock first world if flag is set incorrectly
-    if (!(t_world_info[17].state & 1)) {
-        t_world_info[17].state |= 1;
-    }
 }
 
 //68F38
 void RESPOND_TO_UP(void) {
     num_world_choice = t_world_info[num_world_choice].index_up;
+    ModeAutoJumelle = 0;
     ChangeJumelleSizeOK &= ~4;
     if (PositionStageNameCalcule == 1) {
         PositionStageNameCalcule = 2;
@@ -398,6 +717,7 @@ void RESPOND_TO_UP(void) {
 //68F88
 void RESPOND_TO_DOWN(void) {
     num_world_choice = t_world_info[num_world_choice].index_down;
+    ModeAutoJumelle = 0;
     ChangeJumelleSizeOK &= ~4;
     if (PositionStageNameCalcule == 1) {
         PositionStageNameCalcule = 2;
@@ -407,6 +727,7 @@ void RESPOND_TO_DOWN(void) {
 //68FD8
 void RESPOND_TO_RIGHT(void) {
     num_world_choice = t_world_info[num_world_choice].index_right;
+    ModeAutoJumelle = 0;
     ChangeJumelleSizeOK &= ~4;
     if (PositionStageNameCalcule == 1) {
         PositionStageNameCalcule = 2;
@@ -416,6 +737,7 @@ void RESPOND_TO_RIGHT(void) {
 //69028
 void RESPOND_TO_LEFT(void) {
     num_world_choice = t_world_info[num_world_choice].index_left;
+    ModeAutoJumelle = 0;
     ChangeJumelleSizeOK &= ~4;
     if (PositionStageNameCalcule == 1) {
         PositionStageNameCalcule = 2;
@@ -437,9 +759,10 @@ void DO_RAYMAN_IN_WLD_MAP(void) {
                 ) {
                     // Erase previously saved game?
                     if (confirmation_msg(3)) {
-                        SaveGameOnDisk(fichier_selectionne);
-                        PASTILLES_SAUVE_SAVED(num_world_choice);
-                        CHANGE_STAGE_NAMES();
+                        if (!SaveGameOnDisk(fichier_selectionne)) {
+                            PASTILLES_SAUVE_SAVED(num_world_choice);
+                            CHANGE_STAGE_NAMES();
+                        }
                     }
                 }
             } else {
@@ -589,19 +912,24 @@ void INIT_NEW_GAME(void) {
     memset(save_zone, 0, sizeof(save_zone));
     memset(&RayEvts, 0, sizeof(RayEvts)); // added; TODO: figure out why RayEvts doesn't 'leak' into a new game?
     INIT_RAY_BEGIN();
-    u8 first_world_is_accessible_flag = (t_world_info[0].state | 1);
-    for (s32 i = 0; i < 24; ++i) {
-        world_info_t* world_info = t_world_info + 1;
+
+    /* Preserve non-progression flags on the first medallion, make it
+     * accessible, and clear accessibility/unlocking/completion everywhere
+     * else.  The old C loop accidentally cleared index 1 twenty-four times. */
+    t_world_info[0].nb_cages = 0;
+    t_world_info[0].state = (t_world_info[0].state | 1) & ~6;
+    for (s32 i = 1; i < COUNT(t_world_info); ++i) {
+        world_info_t* world_info = &t_world_info[i];
         world_info->nb_cages = 0;
         world_info->state &= ~7;
     }
-    t_world_info[0].state |= first_world_is_accessible_flag;
+
     s32 save_index = positiony - 1;
     loadinforay_t* loadinfo = LoadInfoRay + save_index;
     loadinfo->lives = 3;
     loadinfo->tings = 0;
     loadinfo->cages = 0;
-    loadinfo->continues = 0;
+    loadinfo->continues = 9;
     for (s32 i = 0; i < 23; ++i) { // NOTE: the loop only goes up to 23 here, not 24
         bonus_perfect[i] = 0;
     }
@@ -638,7 +966,10 @@ void INIT_SAVE_CHOICE(void) {
     basex = 40;
     sortie_save = 0;
     for (s32 i = 0; i < NBRE_SAVE; ++i) {
-        LoadInfoGame(i + 1);
+        if (LoadInfoGame(i + 1)) {
+            save_ray[i][0] = '\0';
+            memset(&LoadInfoRay[i], 0, sizeof(LoadInfoRay[i]));
+        }
     }
 }
 
@@ -669,12 +1000,14 @@ void DO_COMMANDE_SAVE(void) {
         PlaySnd_old(68);
     }
 
-    if (upjoy() && !leftjoy() && !rightjoy() && !fichier_a_copier && (button_released || (delai_repetition < compteur && (compteur % repetition == 0)))) {
+    /* PC keeps the action column locked while a copy source is armed, but the
+     * slot cursor remains movable so the player can choose the destination. */
+    if (upjoy() && !leftjoy() && !rightjoy() && (button_released || (delai_repetition < compteur && (compteur % repetition == 0)))) {
         positiony = (positiony <= 1) ? NBRE_SAVE : positiony - 1;
         TempsDemo = 0;
         PlaySnd_old(68);
     }
-    if (downjoy() && !leftjoy() && !rightjoy() && !fichier_a_copier && (button_released || (delai_repetition < compteur && (compteur % repetition == 0)))) {
+    if (downjoy() && !leftjoy() && !rightjoy() && (button_released || (delai_repetition < compteur && (compteur % repetition == 0)))) {
         positiony = (positiony == NBRE_SAVE) ? 1 : positiony + 1;
         TempsDemo = 0;
         PlaySnd_old(68);
@@ -827,8 +1160,42 @@ void REALISATION_ACTION(void) {
         case 1: {
             // Copy
             if (!fichier_a_copier) {
-                print_once("Not implemented: REALISATION_ACTION (copy action)"); //stub
+                /* The first press selects a non-empty source slot. */
+                if (save_ray[positiony - 1][0] != '\0') {
+                    fichier_a_copier = positiony;
+                }
+                break;
             }
+
+            s16 source_index = fichier_a_copier - 1;
+            s16 destination_index = positiony - 1;
+            bool perform_copy = false;
+
+            if (save_ray[source_index][0] != '\0') {
+                perform_copy = save_ray[destination_index][0] == '\0' ||
+                               confirmation_msg(2);
+            }
+
+            if (perform_copy) {
+                // A failed/truncated source must not be copied from stale globals.
+                if (LoadGameOnDisk(fichier_a_copier)) {
+                    message_box("Could not load the save to copy.");
+                    fichier_selectionne = 0;
+                    realisation_effectuee = 1;
+                    break;
+                }
+                fichier_selectionne = positiony;
+
+                /* The source state is now loaded. Keep the old destination name
+                 * so cancelling name entry can restore it, then copy the summary.
+                 * PC copies the four adjacent summary bytes individually. */
+                memcpy(save_ray_copy, save_ray[destination_index], sizeof(save_ray_copy));
+                memcpy(save_ray[destination_index], save_ray[source_index],
+                       sizeof(save_ray[destination_index]));
+                LoadInfoRay[destination_index] = LoadInfoRay[source_index];
+            }
+
+            realisation_effectuee = 1;
         } break;
         case 2: {
             // Erase
@@ -851,9 +1218,13 @@ void REALISATION_ACTION(void) {
                 INIT_NEW_GAME();
             } else {
                 fichier_existant = 1;
-                LoadGameOnDisk(fichier_selectionne);
-                sortie_save = 1;
-                new_world = 1;
+                if (!LoadGameOnDisk(fichier_selectionne)) {
+                    sortie_save = 1;
+                    new_world = 1;
+                } else {
+                    message_box("Could not load the save.");
+                    realisation_effectuee = 1;
+                }
             }
         } break;
     }
@@ -866,32 +1237,257 @@ void DISPLAY_SYMBOLE(s16 a1, s16 a2, s16 a3, u8 a4) {
 
 //6A3EC
 void INIT_CONTINUE(void) {
-    print_once("Not implemented: INIT_CONTINUE"); //stub
+    loop_nb_trames = 0;
+    loop_timing = 10;
+    fin_continue = 0;
+    compteur = 0;
+    joy_done = 0;
+    Etape_History = 0;
+
+    if (ray_mode == MODE_4_MORT_DE_RAYMAN_ON_MS || RayEvts.tiny) {
+        ray = rms;
+        NewMs = 1;
+        ray_mode = MODE_1_RAYMAN;
+        RayEvts.tiny = 0;
+    }
+
+    ray.anim_frame = 0;
+    ray.y = 135 - ray.offset_by;
+
+    /* PC 1.21 always uses the saved continue count.  The later Android port
+     * instead grants 99 on easy and forces zero on hard difficulty. */
+    if (nb_continue != 0) {
+        set_main_and_sub_etat(&ray, 3, 24);
+        ray.x = 225 - ray.offset_bx;
+    } else {
+        ray.x = 80 - ray.offset_bx;
+        set_main_etat(&ray, 3);
+        loop_timing = 255;
+        set_sub_etat(&ray, horloge[20] > 10 ? 52 : 51);
+    }
+
+    ray.flags.flip_x = false;
+    ray.speed_x = 0;
+    ray.speed_y = 0;
+    set_zoom_mode(0);
+
+    clockobj.x = 80;
+    clockobj.y = 130;
+    set_main_and_sub_etat(&clockobj, 0, 0);
+
+    mapobj[0].screen_x = 120;
+    mapobj[0].screen_y = 110;
+    mapobj[0].offset_bx = 80;
+    mapobj[0].offset_by = 64;
+    mapobj[0].timer = 0;
+    mapobj[0].flags.alive = false;
+    set_main_and_sub_etat(&mapobj[0], 5, 20);
+
+    PROC_EXIT = 0;
+    xmapinit = xmap;
+    ymapinit = ymap;
+    xmap = 0;
+    ymap = 0;
 }
 
 //6A5E8
 void CHEAT_MODE_CONTINUE(void) {
-    print_once("Not implemented: CHEAT_MODE_CONTINUE"); //stub
+    compteur = 1;
+    if (upjoy() && joy_done != 1) {
+        joy_done += 1;
+    } else if (downjoy() && joy_done != 3) {
+        joy_done += 2;
+    } else if (rightjoy() && joy_done != 7) {
+        joy_done += 4;
+    } else if (leftjoy() && joy_done != 15) {
+        joy_done += 8;
+    } else {
+        compteur = 0;
+    }
+
+    switch (Etape_History) {
+        case 0:
+            if (joy_done == 1 && nb_continue <= 3) {
+                Etape_History = 1;
+            } else if (compteur != 0) {
+                Etape_History = 0;
+                joy_done = 0;
+            }
+            break;
+        case 1:
+            if (joy_done == 3) {
+                Etape_History = 2;
+            } else if (compteur != 0) {
+                Etape_History = 0;
+                joy_done = 0;
+            }
+            break;
+        case 2:
+            if (joy_done == 7) {
+                Etape_History = 3;
+            } else if (compteur != 0) {
+                Etape_History = 0;
+                joy_done = 0;
+            }
+            break;
+        case 3:
+            if (joy_done == 15) {
+                mapobj[0].flags.alive = true;
+                nb_continue = 10;
+                mapobj[0].timer = 128;
+                joy_done = 0;
+            } else if (compteur != 0) {
+                Etape_History = 0;
+                joy_done = 0;
+            }
+            break;
+        default:
+            break;
+    }
 }
 
 //6A798
 void MAIN_CONTINUE_PRG(void) {
-    print_once("Not implemented: MAIN_CONTINUE_PRG"); //stub
+    horloges(1);
+
+    if ((ValidButPressed() || StartButPressed() || SelectButPressed()) &&
+        ray.sub_etat >= 25 && ray.sub_etat <= 27
+    ) {
+        if (mapobj[0].timer != 128) {
+            mapobj[0].flags.alive = true;
+        }
+        PlaySnd_old(216);
+        if (ray.sub_etat == 27) {
+            set_main_and_sub_etat(&ray, 3, 29);
+            ray.flags.flip_x = true;
+        } else {
+            set_main_and_sub_etat(&ray, 3, 31);
+        }
+        ray.anim_frame = 0;
+        set_main_and_sub_etat(&clockobj, 0, 1);
+    }
+
+    SET_X_SPEED(&ray);
+    ray.speed_x = (s16)instantSpeed(ray.speed_x);
+
+    switch (ray.sub_etat) {
+        case 25:
+            if (ray.x + ray.offset_bx < 70) {
+                set_main_and_sub_etat(&ray, 3, 26);
+                ray.anim_frame = 0;
+            }
+            break;
+        case 26:
+            if (ray.anim_frame > 6) {
+                ray.speed_x = 0;
+            }
+            break;
+        case 27:
+            ++loop_nb_trames;
+            if (loop_nb_trames == 60) {
+                loop_nb_trames = 0;
+                --loop_timing;
+            }
+            break;
+        case 28:
+            if (ray.anim_frame > 40) {
+                fin_continue = 1;
+                save1.save_obj_id = -1;
+            }
+            if (ray.anim_frame > 16) {
+                ray.speed_x = 0;
+            }
+            break;
+        case 29:
+            ray.flags.flip_x = true;
+            if (ray.x + ray.offset_bx > 180 && EOA(&ray)) {
+                set_sub_etat(&ray, 28);
+                ray.anim_frame = 0;
+            } else if (ray.anim_frame < 64) {
+                ray.speed_x = 0;
+            }
+            break;
+        case 30:
+            if (ray.x + ray.offset_bx > 175 && EOA(&ray)) {
+                set_sub_etat(&ray, 28);
+                ray.anim_frame = 0;
+            }
+            break;
+        case 31:
+            if (EOA(&ray)) {
+                ray.flags.flip_x = true;
+            }
+            break;
+        default:
+            break;
+    }
+
+    if (horloge[2] != 0 || ray.sub_etat != 25) {
+        ray.x += ray.speed_x;
+        calc_obj_pos(&ray);
+        DO_ANIM(&ray);
+    }
+
+    calc_obj_pos(&clockobj);
+    DO_ANIM(&clockobj);
+
+    if (mapobj[0].flags.alive) {
+        DO_ANIM(&mapobj[0]);
+        if (EOA(&mapobj[0])) {
+            if (mapobj[0].timer != 128) {
+                --nb_continue;
+            }
+            mapobj[0].flags.alive = false;
+        }
+    }
+
+    if (loop_timing != 255) {
+        CHEAT_MODE_CONTINUE();
+    } else {
+        MAIN_NO_MORE_CONTINUE_PRG();
+    }
 }
 
 //6AAA8
 void FIN_CONTINUE_PRG(void) {
-    print_once("Not implemented: FIN_CONTINUE_PRG"); //stub
+    if (loop_timing == 255) {
+        fin_continue = 0;
+        fin_du_jeu = 1;
+        menuEtape = 0;
+    } else if (loop_timing != -1) {
+        status_bar.lives = 3;
+        ray.hit_points = 2;
+        status_bar.max_hitp = 2;
+        fin_du_jeu = 0;
+    } else {
+        menuEtape = 0;
+    }
+
+    xmap = xmapinit;
+    ymap = ymapinit;
 }
 
 //6AB24
 void INIT_NO_MORE_CONTINUE(void) {
-    print_once("Not implemented: INIT_NO_MORE_CONTINUE"); //stub
+    ray.screen_x = 80 - ray.offset_bx;
+    ray.screen_y = 135 - ray.offset_by;
+    set_main_etat(&ray, 3);
+    set_sub_etat(&ray, horloge[20] > 10 ? 52 : 51);
+    ray.flags.flip_x = false;
+    PROC_EXIT = 0;
+    anim_func = MAIN_NO_MORE_CONTINUE_PRG;
 }
 
 //6AB98
 void MAIN_NO_MORE_CONTINUE_PRG(void) {
-    print_once("Not implemented: MAIN_NO_MORE_CONTINUE_PRG"); //stub
+    PROC_EXIT = SelectButPressed();
+    if (EOA(&ray)) {
+        PROC_EXIT = 1;
+    }
+    if (PROC_EXIT) {
+        fin_continue = 1;
+        save1.save_obj_id = -1;
+    }
 }
 
 //6ABEC
@@ -951,12 +1547,81 @@ void INIT_VIGNET(void) {
 
 //6AF40
 void INIT_CREDITS(void) {
-    print_once("Not implemented: INIT_CREDITS"); //stub
+    dans_la_map_monde = false;
+    if (!MenuCredits) {
+        SaveGameOnDisk(fichier_selectionne);
+    }
+
+    first_credit = 0;
+    last_credit = 0;
+    nb_credits_lines = 0;
+    PROC_EXIT = false;
+    display_Vignet = 0;
+    menuEtape = 0;
+
+    for (s32 i = 0; i < COUNT(credits_in); ++i) {
+        credits[i] = credits_in[i];
+        if (credits[i].y_pos != 0) {
+            credits[i].text = language_txt[credits[i].y_pos];
+        }
+
+        /* Both ports begin 20 lines below their viewport: y=220 on PC and
+           y=260 on PS1. Expressing that distinction avoids a port literal. */
+        credits[i].y_pos = SCREEN_HEIGHT + 20;
+    }
 }
 
 //6B000
 void DO_CREDITS(void) {
-    print_once("Not implemented: DO_CREDITS"); //stub
+    if (!You_Win) {
+        return;
+    }
+
+    horloges(1);
+    if (horloge[2] != 0) {
+        return;
+    }
+
+    for (s32 i = first_credit; i <= last_credit; ++i) {
+        --credits[i].y_pos;
+    }
+    ++nb_credits_lines;
+
+    const credit_t* last = &credits[last_credit];
+    s16 line_delay;
+    if (last->command == 0) {
+        if (last->font_size == 0) {
+            line_delay = 36;
+        } else if (last->font_size == 1) {
+            line_delay = 23;
+        } else {
+            line_delay = 15;
+        }
+    } else if (last->command == 255) {
+        line_delay = 160;
+    } else if (last->command > 100) {
+        line_delay = last->command - 85;
+    } else {
+        line_delay = last->command * 15;
+    }
+
+    if (nb_credits_lines >= line_delay) {
+        nb_credits_lines = 0;
+        if (last->command == 255) {
+            PROC_EXIT = true;
+        } else {
+            ++last_credit;
+            /* PC's 200-line display uses 15 records per background. PS1's
+               240-line credits use 19 records per background instead. */
+            if (last_credit % 15 == 0) {
+                PROC_EXIT = true;
+            }
+        }
+    }
+
+    if (credits[first_credit].y_pos < -4) {
+        ++first_credit;
+    }
 }
 
 //6B138

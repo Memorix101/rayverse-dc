@@ -21,7 +21,7 @@ void INIT_TXT_FEE(void) {
 }
 
 //392AC
-void allocate_poing_or_free(void) {
+void allocate_poing_or_fee(void) {
     obj_t* obj = NULL;
     for (s32 i = 0; i < level.nb_objects; ++i) {
         obj = level.objects + i;
@@ -35,7 +35,7 @@ void allocate_poing_or_free(void) {
         add_alwobj(obj);
         obj->flags.flip_x = 1;
         obj->speed_x = 8;
-        obj->speed_y = 8;
+        obj->speed_y = 0;
         obj->anim_frame = 0;
         png_or_fee_id = obj->id;
     }
@@ -123,7 +123,7 @@ void init_fee(void) {
     }
     if (is_fee) {
         INIT_TXT_FEE();
-        allocate_poing_or_free();
+        allocate_poing_or_fee();
     }
 }
 

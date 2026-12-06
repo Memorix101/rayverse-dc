@@ -121,7 +121,7 @@ void prepareNewMoskitoAttack(obj_t* mst_obj) {
     s16 unk_2;
     u32 unk_1;
     u8 curAct_tmp_1;
-    u8 nb_obj;
+    s16 nb_obj;
     s32 half_wid;
 
     unk_1 = scroll_start_x + scroll_end_x + SCREEN_WIDTH;
@@ -199,6 +199,7 @@ void prepareNewMoskitoAttack(obj_t* mst_obj) {
                         if (cur_obj->type == TYPE_MST_COPAIN) {
                             mst_obj->sprites = cur_obj->sprites;
                             mst_obj->animations = cur_obj->animations;
+                            mst_obj->anim_count = cur_obj->anim_count; //added
                             mst_obj->img_buffer = cur_obj->img_buffer;
                             mst_obj->eta = cur_obj->eta;
                             mst_obj->main_etat = cur_obj->main_etat;

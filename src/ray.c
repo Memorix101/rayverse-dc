@@ -248,7 +248,7 @@ void rayMayLandOnAnObject(u8* param_1, s16 obj_id) {
                         break;
                     case TYPE_UFO_IDC:
                         if (finBosslevel.helped_joe_2)
-                            START_UFO(cur_obj); //TODO
+                            START_UFO(cur_obj);
                         break;
                     case TYPE_POELLE:
                         if (!(cur_obj->main_etat == 0 && cur_obj->sub_etat == 1)) {
@@ -490,7 +490,11 @@ void ray_inertia_speed(s16 a1, s16 a2, s16 prev_speed_x, s16 a4) {
     s16 unk_2;
     s16 unk_3;
     s16 unk_4;
-    s16 unk_5 = 0;
+    /* The PC executable leaves this stack slot unwritten in world 5.  That is
+     * undefined C and makes slope acceleration depend on stale stack data;
+     * the Android port makes the intended default explicit as 6 (only world
+     * 3 overrides it with 3).  This matters to deterministic demo playback. */
+    s16 unk_5 = 6;
     s16 unk_6;
 
     if (a1 == 0) {
@@ -507,14 +511,10 @@ void ray_inertia_speed(s16 a1, s16 a2, s16 prev_speed_x, s16 a4) {
 
         switch ((s16) (num_world - 1))
         {
-            case 0:
-            case 1:
-            case 3:
-            case 5:
-                unk_5 = 6;
-                break;
             case 2:
                 unk_5 = 3;
+                break;
+            default:
                 break;
         }
 
@@ -1280,6 +1280,10 @@ void RAY_RESPOND_TO_DIR(s16 flip_x) {
             if (!ray_on_poelle) {
                 ray.flags.flip_x = flip_x;
             }
+            /* PC checks again after applying the requested direction.  The
+             * earlier in-air check happens before this input response and is
+             * not a substitute when Ray turns toward a hangable edge. */
+            CAN_RAY_HANG_BLOC();
             break;
         case 4: // liane
             /* TODO: ctrl flow? */
@@ -2033,6 +2037,7 @@ void rayfallsinwater(void) {
     ray_se_noie = true;
     allocate_splash(&ray);
     terminateFistWhenRayDies();
+    start_cd_perdu();
 }
 
 //701A8
@@ -2107,6 +2112,7 @@ void RAY_HURT(void) {
         } else {
             ray_mode = MODE_3_MORT_DE_RAYMAN;
         }
+        start_cd_perdu();
         jump_time = 0;
     }
 }
@@ -2374,12 +2380,12 @@ void RAY_FOLLOW(void) {
     if (flags[other_obj->type] & flags1_0x10_move_x)
         other_spd_x = instantSpeed(other_obj->speed_x);
     else
-        other_spd_x = (u16) other_obj->speed_x;
+        other_spd_x = other_obj->speed_x;
 
     if (flags[other_obj->type] & flags1_0x20_move_y)
         other_spd_y = instantSpeed(other_obj->speed_y);
     else
-        other_spd_y = (u16) other_obj->speed_y;
+        other_spd_y = other_obj->speed_y;
 
     ray.speed_x = other_spd_x + ray.speed_x;
     ray.speed_x += other_obj->follow_x; /* a little strange */
@@ -2589,7 +2595,7 @@ void DO_RAYMAN(void) {
     if (RAY_DEAD()) {
         ray.ray_dist = ((ray.y + ray.offset_by) >> 4) * mp.width + ((ray.x + ray.offset_bx) >> 4);
         COLL_RAY_BLK_MORTEL();
-        if (scroll_y != -1 && ray.screen_y + ray.offset_bx < 0) {
+        if (scroll_y != -1 && ray.screen_y + ray.offset_by < 0) {
             ray.speed_y = 0;
         }
         if (ray.iframes_timer == -1 && get_eta(&ray)->flags & 8) {
@@ -2774,30 +2780,34 @@ void FIN_PC(void) {
 }
 
 //71940
-void updateLogo(s32 fade_duration, s32 a2, s32 a3) {
+void updateLogo(s32 ticks_per_group, s16 intro_groups, s16 skippable_groups) {
+    InitModeNormalWithFrequency(VGA_FREQ);
+    SWAP_BUFFERS();
     start_fade_in(2);
-    WaitNSynchro(5);
-    memcpy(DrawBufferNormal, PLAN2BIT, 320*200);
-    //DisplayBufferModeNormal(DrawBufferNormal, display_buffer, current_rvb);
-    for (s32 i = 0; i < fade_duration; ++i) {
-        do_fade(&rvb_pres, &current_rvb);
-        advance_frame();
-        readinput();
-        if (TOUCHE(SC_SPACE) || but0pressed() || but1pressed()) {
-            goto end;
+    memcpy(DrawBufferNormal, PLAN2BIT, SCREEN_WIDTH * SCREEN_HEIGHT);
+    DisplayBufferModeNormal(DrawBufferNormal, display_buffer);
+
+    // The PC counts each group down through zero. The logo uses (-1, 8),
+    // giving nine skippable groups regardless of the length of CD track 12.
+    for (; intro_groups >= 0; --intro_groups) {
+        for (s32 tick = 0; tick < ticks_per_group; ++tick) {
+            do_fade(&rvb_pres, &current_rvb);
+            advance_frame();
         }
     }
-    // TODO: wait for fixed duration if CD music not available
-    while (is_ogg_playing) {
-        advance_frame();
-        readinput();
-        if (TOUCHE(SC_SPACE) || but0pressed() || but1pressed()) {
-            goto end;
+    readinput();
+    for (; skippable_groups >= 0; --skippable_groups) {
+        for (s32 tick = 0; tick < ticks_per_group; ++tick) {
+            if (TOUCHE(SC_SPACE) || but0pressed() || but1pressed()) {
+                goto finish;
+            }
+            do_fade(&rvb_pres, &current_rvb);
+            advance_frame();
+            readinput();
         }
     }
-    end:
+finish:
     fade_out(2, &rvb_pres);
-    WaitNSynchro(1);
 }
 
 //71A70
@@ -2822,7 +2832,7 @@ void DO_UBI_LOGO(void) {
     current_pal_id = 0;
     LOAD_SCREEN();
     INIT_FADE_IN();
-    play_cd_track(12, false); // CD track 12: Intro music - "Ubisoft Presents"
+    start_cd_ubi_soft();
     updateLogo(60, -1, 8);
     FIN_PC();
     stop_cd();

@@ -6,17 +6,33 @@ void SetCompteurTrameAudio(void) {
 
 //1CEEC
 void DoCdCredits(void) {
-    //stub
+    if (CompteurTrameAudio > 180) {
+        CompteurTrameAudio = 0;
+    }
+    if (MusicCdActive && CompteurTrameAudio == 0 && !cd_playing()) {
+        start_cd_credits();
+    }
+    ++CompteurTrameAudio;
 }
 
 //1CF2C
 void start_cd_credits(void) {
-    //stub
+    if (JeuCracker) {
+        MusicCdActive = false;
+    }
+    if (MusicCdActive) {
+        play_cd_track(18, false); // Credits music - "Party at Joe's"
+    }
 }
 
 //1CF54
 void start_cd_ubi_soft(void) {
-    //stub
+    if (JeuCracker) {
+        MusicCdActive = false;
+    }
+    if (MusicCdActive) {
+        play_cd_track(12, false); // Ubisoft Presents
+    }
 }
 
 //optimized out
@@ -31,8 +47,7 @@ void start_cd_suspence(void) {
 
 //1CF7C
 void start_cd_gros_rayman(void) {
-    //play_cd_track(19); // Menu music - "World Map"
-    // TODO: remove this once DoCdRap() is implemented (I think that loops the menu music)
+    // Empty in the PC executable.
 }
 
 //1CF80
@@ -54,6 +69,7 @@ void DoCdRap(void) {
             start_cd_bbdead();
         }
     }
+    ++CompteurTrameAudio;
 }
 
 //1CFD4
@@ -68,16 +84,19 @@ void start_cd_bbdead(void) {
 
 //1CFFC
 void start_cd_gameover(void) {
-    //nullsub
+    if (JeuCracker) {
+        MusicCdActive = false;
+    }
+    if (MusicCdActive) {
+        play_cd_track(10, false); // Game-over music - "Once More"
+    }
 }
 
 //1D028
 void stop_cd(void) {
+    CdromStopSelectedDrive();
+    cdTime = 0; // Re-arm TestCdLoop so gameplay restarts its level track after speech.
     SetCompteurTrameAudio();
-    is_ogg_playing = false;
-#ifdef _arch_dreamcast
-    dc_music_stop();
-#endif
 }
 
 //1D050

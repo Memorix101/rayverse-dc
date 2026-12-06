@@ -17,13 +17,36 @@ s16 display_inter_anim(u32 a1) {
 }
 
 //34174
-void continue_fonction(void) {
-    //stub
+s16 continue_fonction(u32 a1) {
+    (void)a1;
+    CLRSCR();
+    DISPLAY_FOND_CONTINUE();
+    DISPLAY_CONTINUE_SPR();
+    MAIN_CONTINUE_PRG();
+    readinput();
+
+    return loop_timing == -1 || fin_continue;
 }
 
 //341B0
 void DO_CONTINUE(void) {
-    //stub
+    if (status_bar.lives == 0 && fin_du_jeu == 1 && !fin_dark) {
+        block_free(main_mem_level);
+        LOAD_CONTINUE_SCREEN(main_mem_level);
+        SAVE_PALETTE(&rvb_plan3);
+        EFFACE_VIDEO();
+        start_cd_gameover();
+        INIT_FADE_IN();
+        INIT_CONTINUE();
+        SYNCHRO_LOOP(continue_fonction);
+        DO_FADE_OUT();
+        FIN_CONTINUE_PRG();
+        stop_cd();
+        stop_all_snd();
+        RESTORE_PALETTE();
+        block_free(main_mem_level);
+        new_level = 1;
+    }
 }
 
 //34240
@@ -88,7 +111,18 @@ s16 selection_save_option_prg(u32 a1) {
             SYNCHRO_LOOP(saisie_nom_prg);
         }
         if (!MENU_RETURN) {
-            SaveGameOnDisk(fichier_selectionne);
+            if (SaveGameOnDisk(fichier_selectionne)) {
+                // Stay in the slot menu and restore its on-disk summary rather
+                // than presenting the failed create/copy as a completed save.
+                if (LoadInfoGame(fichier_selectionne)) {
+                    save_ray[fichier_selectionne - 1][0] = '\0';
+                    memset(&LoadInfoRay[fichier_selectionne - 1], 0, sizeof(LoadInfoRay[0]));
+                }
+                sortie_save = 0;
+                nouvelle_partie = 0;
+                new_world = 0;
+                realisation_effectuee = 1;
+            }
         }
     }
     if (realisation_effectuee) {
@@ -247,12 +281,94 @@ s16 SELECT_LEVEL(s16 original_level_choice) {
 
 //34C00
 void CLEAR_STAGE_NAMES(void) {
-    //stub
+    if (map_time == 1) {
+        text_to_display[1].text[0] = '\0';
+        text_to_display[3].text[0] = '\0';
+        map_time = 2;
+        return;
+    }
+
+    const u8 clear_order[] = {1, 0, 3, 2};
+    for (s32 i = 0; i < COUNT(clear_order); ++i) {
+        display_item_t* item = &text_to_display[clear_order[i]];
+        if (item->text[0] != '\0') {
+            DISPLAY_BLACKBOX(
+                item->centered_x_pos,
+                item->centered_y_pos - 2,
+                item->width,
+                item->height + 2,
+                -1,
+                0
+            );
+        }
+    }
+}
+
+static void display_stage_name_letters(
+    const char* text,
+    s32 length,
+    const s32* positions_x,
+    const s32* positions_y,
+    u8 font_size,
+    s32 color
+) {
+    for (s32 i = 0; i < length; ++i) {
+        const u8 c = (u8)text[i];
+        if (c == '/' || c == ' ') {
+            continue;
+        }
+
+        const s32 num_let = deter_num_let(c, text + i + 1);
+        s32 sprite_index = num_let;
+        obj_t* font = NULL;
+        s32 sprite_count = 0;
+
+        /* Stage names only use the ordinary alpha atlases in the PC data.
+         * Reject numeric-image escape tokens rather than indexing either
+         * atlas with their 1000-based sentinel value. */
+        if (num_let <= 0 || num_let >= 1000) {
+            continue;
+        }
+        if (font_size <= 1) {
+            if (font_size == 1) {
+                sprite_index += 41;
+            }
+            font = alpha2;
+            sprite_count = alpha2_sprite_count;
+        } else if (font_size == 2) {
+            font = alpha;
+            sprite_count = alpha_sprite_count;
+        }
+
+        if (font == NULL || font->sprites == NULL || font->img_buffer == NULL ||
+            sprite_index < 0 || sprite_index >= sprite_count) {
+            continue;
+        }
+
+        sprite_t* sprite = &font->sprites[sprite_index];
+        vec2b_t size = {sprite->outer_width, sprite->outer_height};
+        /* A portable floor conversion preserves the PC sar instruction for
+         * negative fixed-point positions while avoiding signed-shift rules. */
+        const s32 x = positions_x[i] >= 0
+            ? positions_x[i] / 16
+            : -((-positions_x[i] + 15) / 16);
+        const s32 baseline_y = positions_y[i] >= 0
+            ? positions_y[i] / 16
+            : -((-positions_y[i] + 15) / 16);
+        DrawSpriteColorNormalEtX(
+            x,
+            color,
+            baseline_y - sprite->outer_height,
+            size,
+            draw_buffer,
+            font->img_buffer + sprite->offset_in_atlas
+        );
+    }
 }
 
 //34D2C
 void DISPLAY_STAGE_NAMES(void) {
-    DO_STAGE_NAMES(); //TODO
+    DO_STAGE_NAMES();
     sprite_clipping(0, SCREEN_WIDTH, 0, SCREEN_HEIGHT);
     if (PositionStageNameCalcule != 1) {
         if (text_to_display[1].text[0] != '\0') {
@@ -269,9 +385,23 @@ void DISPLAY_STAGE_NAMES(void) {
         }
     }
     if (PositionStageNameCalcule) {
-
+        display_stage_name_letters(
+            TexteStageNameWorld,
+            LongueurStageNameWorld,
+            PositionXStageNameWorld,
+            PositionYStageNameWorld,
+            (u8)TailleStageNameWorld,
+            CouleurStageNameWorld
+        );
+        display_stage_name_letters(
+            TexteStageNameLevel,
+            LongueurStageNameLevel,
+            PositionXStageNameLevel,
+            PositionYStageNameLevel,
+            (u8)TailleStageNameLevel,
+            CouleurStageNameLevel
+        );
     }
-    //stub
 }
 
 //35028
@@ -279,7 +409,7 @@ s16 WORLD_CHOICE(u32 a1) {
     PC_do_cheats_in_world_map();
     s32 next_clock_target = 0;
     if (need_timer) {
-        next_clock_target = word_CF7EE + a1;
+        next_clock_target = refresh_wait_ticks + a1;
     }
 
     DO_RAYMAN_IN_WLD_MAP();
@@ -462,13 +592,36 @@ void DISPLAY_GAME_VIGNET(void) {
 
 //355BC
 void DISPLAY_TXT_CREDITS(void) {
-    print_once("Not implemented: DISPLAY_TXT_CREDITS"); //stub
+    for (s32 i = first_credit; i <= last_credit && i < COUNT(credits_in); ++i) {
+        credit_t* credit = &credits[i];
+        display_text(
+            credit->text,
+            credit->x_pos,
+            credit->y_pos,
+            credit->font_size,
+            credit->color
+        );
+    }
 }
 
 //3561C
-s16 display_credits_prg(u32 a1) {
-    print_once("Not implemented: display_credits_prg");
-    return 0; //stub
+s16 display_credits_prg(u32 time) {
+    (void)time;
+
+    readinput();
+    DoCdCredits();
+    DO_CREDITS();
+    DISPLAY_FOND3();
+    DISPLAY_TXT_CREDITS();
+
+    const u8 previous_exit = PROC_EXIT;
+    PROC_EXIT = false;
+    if (ValidButPressed() || SelectButPressed()) {
+        PROC_EXIT = true;
+        display_Vignet = 7;
+    }
+
+    return PROC_EXIT || previous_exit;
 }
 
 //35680
@@ -478,17 +631,67 @@ void display_anim_victoire(void) {
 
 //356B8
 void DISPLAY_CREDITS(void) {
-    print_once("Not implemented: DISPLAY_CREDITS"); //stub
+    stop_cd();
+    INIT_CREDITS();
+
+    while (display_Vignet <= 7) {
+        SAVE_PALETTE(&rvb_Vig[display_Vignet]);
+        SAVE_PLAN3();
+        INIT_FADE_IN();
+        SYNCHRO_LOOP(display_credits_prg);
+        DO_FADE_OUT();
+        PROC_EXIT = false;
+        ++display_Vignet;
+        RESTORE_PALETTE();
+        RESTORE_PLAN3();
+    }
+
+    stop_cd();
+    INIT_FADE_IN();
 }
 
 //3572C
 void DISPLAY_CREDITS_MENU(void) {
-    print_once("Not implemented: DISPLAY_CREDITS_MENU"); //stub
+    stop_cd();
+    SAVE_PALETTE(&rvb_plan3);
+
+    MenuCredits = true;
+    INIT_CREDITS();
+    MenuCredits = false;
+
+    /* The PC menu keeps its single menu background for all eight groups;
+       only the post-victory path swaps the dedicated credits vignettes. */
+    while (display_Vignet <= 7) {
+        SYNCHRO_LOOP(display_credits_prg);
+        PROC_EXIT = false;
+        ++display_Vignet;
+    }
+
+    DO_FADE_OUT();
+    RESTORE_PALETTE();
+    stop_cd();
+    INIT_FADE_IN();
 }
 
 //357E4
 void DISPLAY_PROTOON_BACK(void) {
-    print_once("Not implemented: DISPLAY_PROTOON_BACK"); //stub
+    display_Vignet = 0;
+    SAVE_PALETTE(&rvb_Vig[0]);
+    SAVE_PLAN3();
+    INIT_FADE_IN();
+
+    loop_nb_trames = 0;
+    loop_timing = 4;
+    new_txt_fee = 0;
+    INIT_TEXT_TO_DISPLAY();
+    SYNCHRO_LOOP(display_vignet_prg);
+
+    /* PC loads four pages into each arena while the returned-Protoon image
+       is still on screen. PS1 loads one page at a time instead. */
+    LOAD_CREDITS_VIGNET(main_mem_world, main_mem_level);
+    DO_FADE_OUT();
+    RESTORE_PALETTE();
+    RESTORE_PLAN3();
 }
 
 //35850
@@ -498,17 +701,138 @@ void DO_ANIM_VICTOIRE(void) {
 
 //35878
 void DO_VICTOIRE(void) {
-    print_once("Not implemented: DO_VICTOIRE"); //stub
+    star_ray_der = NULL;
+    star_ray_dev = NULL;
+
+    if (You_Win) {
+        /* The original PC executable suppresses videos in 70 Hz mode. The
+           decoder is shared with the intro and remains a separate batch. */
+        if (num_level_choice > 1 && Frequence != 70) {
+            playVideo(CheminSauvegarde, "conclu.dat", 21);
+        }
+
+        num_level = 4;
+        num_world = world_6_cake;
+        block_free(main_mem_level);
+        block_free(main_mem_world);
+        LOAD_VIGNET_GAME(main_mem_level);
+        DISPLAY_PROTOON_BACK();
+        DISPLAY_CREDITS();
+    }
+
+    PROC_EXIT = false;
 }
 
 //35908
 void InitDemoJeu(void) {
-    print_once("Not implemented: InitDemoJeu"); //stub
+    DO_FADE_OUT();
+
+    if (NumDemo < 0 || NumDemo >= COUNT(DemoRecordSize)) {
+        NumDemo = 0;
+    }
+
+    /* These recordings are incompatible with the indicated PC render mode. */
+    if ((GameModeVideo == MODE_X &&
+         DemoRecordWorld[NumDemo] == world_5_cave && DemoRecordMap[NumDemo] == 10) ||
+        (GameModeVideo == MODE_NORMAL && SizeScreen != 0 &&
+         DemoRecordWorld[NumDemo] == world_1_jungle && DemoRecordMap[NumDemo] == 9)) {
+        ++NumDemo;
+        if (NumDemo >= COUNT(DemoRecordSize)) {
+            NumDemo = 0;
+        }
+    }
+
+    ModeDemo = 1;
+    TempsDemo = 0;
+    SauveRayEvtsDemo = RayEvts;
+
+    RayEvts.poing = 1;
+    RayEvts.hang = 1;
+    RayEvts.helico = 1;
+    RayEvts.super_helico = 1;
+    RayEvts.handstand_dash = 0;
+    RayEvts.handstand = 0;
+    RayEvts.magicseed = DemoRecordWorld[NumDemo] == world_1_jungle &&
+                        DemoRecordMap[NumDemo] == 9;
+    RayEvts.grap = 1;
+    RayEvts.run = 1;
+    RayEvts.tiny = 0;
+    /* PC tests the current level here, before installing the demo choice. */
+    RayEvts.firefly = num_world == world_5_cave && num_level == 4;
+    RayEvts.force_run = 0;
+    RayEvts.reverse = 0;
+
+    /* A structure assignment is the portable equivalent of PC's 32-byte copy. */
+    options_jeu_save = options_jeu;
+    options_jeu.jump = 1;
+    options_jeu.fist = 0;
+    options_jeu.field_14 = 2;
+    options_jeu.action = 2;
+    POINTEUR_BOUTONS_OPTIONS_BIS();
+
+    new_world = 1;
+    new_level = 1;
+    num_world = 0;
+    num_level = 0;
+    finBosslevel.helped_joe_1 = 1;
+    finBosslevel.helped_musician = 1;
+    status_bar.num_wiz = 0;
+
+    num_world_choice = DemoRecordWorld[NumDemo];
+    num_level_choice = DemoRecordMap[NumDemo];
+    ray.hit_points = 2;
+    status_bar.max_hitp = 2;
+    poing.sub_etat = 1;
+    status_bar.lives = 3;
+
+    record.current_offset = 0;
+    record.repeat_length = 0;
+    record.repeat_index = 0;
+    record.length = DemoRecordSize[NumDemo];
+    record.data = DemoRecord + NumDemo * 250;
+    record.is_playing = 1;
+    record.is_finished = 0;
+
+    memset(save_zone, 0, sizeof(save_zone));
+    if (num_world_choice >= 0 && num_world_choice < COUNT(t_world_info)) {
+        t_world_info[num_world_choice].nb_cages = 0;
+    }
+    INIT_HORLOGES();
+    /* Android additionally calls updateRaymanPowers(); PC 1.21 does not. */
 }
 
 //35B78
 void FinDemoJeu(void) {
-    print_once("Not implemented: FinDemoJeu"); //stub
+    DO_FADE_OUT();
+    RunTimeDemo = record.repeat_index == record.repeat_length ? 180 : 1800;
+    ModeDemo = 0;
+    TempsDemo = 0;
+
+    INIT_RAY(1);
+    RayEvts = SauveRayEvtsDemo;
+
+    record.is_playing = 0;
+    record.current_offset = 0;
+    record.length = 0;
+    record.data = NULL;
+    sub_42408(0);
+
+    new_world = 0;
+    new_level = 0;
+    num_world = 0;
+    num_level = 0;
+    num_world_choice = 0;
+    num_level_choice = 0;
+
+    options_jeu = options_jeu_save;
+    finBosslevel.helped_joe_1 = 0;
+    finBosslevel.helped_musician = 0;
+    POINTEUR_BOUTONS_OPTIONS_BIS();
+
+    ++NumDemo;
+    if (NumDemo >= COUNT(DemoRecordSize)) {
+        NumDemo = 0;
+    }
 }
 
 //35C64
@@ -583,8 +907,8 @@ void PouvoirsParMap(void) {
 }
 
 //35F70
-void sub_35F70(void) {
-    print_once("Not implemented: sub_35F70"); //stub
+void CalibrateClockTickSampling(void) {
+    // DOS measures clock-tick jitter to select a gameport polling method.
 }
 
 //3609C
@@ -617,11 +941,12 @@ void FIRST_INIT(void) {
         VGA_FREQ = Frequence;
     } else {
         VGA_FREQ = 60;
+        // NOTE: Frequence stores a menu selector (0 = 60 Hz), not the VGA rate.
     }
     InitModeNormalWithFrequency(VGA_FREQ);
     use_sync = 1;
     set_speaker_on();
-    sub_35F70();
+    CalibrateClockTickSampling();
     path_has_changed = 0;
 }
 
@@ -632,10 +957,13 @@ void init_divers_level_PC(u8* a1) {
     }
     *a1 = 255;
     readinput();
-    if (record.current_offset != 0 || record.is_playing || record.is_recording) {
+    if (record.current_offset != 0) {
         return;
     }
-    do_record(&record); //TODO
+    if (record.is_playing || record.is_recording) {
+        /* Prime the first run before the first simulated gameplay tick. */
+        do_record(&record);
+    }
 }
 
 //3631C
@@ -717,12 +1045,13 @@ void LOAD_PERFECT_SCREEN(mem_t* mem) {
 //36610
 void LOAD_CONTINUE_SCREEN(mem_t* mem) {
     LoadPlan3InVignet(mem, 11);
-    //stub: there is a DRM check here
+    // The remaining PC code is only a DOS free-disk-space DRM check.
 }
 
 //36644
 void DISPLAY_FOND_CONTINUE(void) {
-    print_once("Not implemented: DISPLAY_FOND_CONTINUE"); //stub
+    // PC vignette 11 contains a 320x137 panel; 137 is an asset dimension.
+    DisplayAnyPictureNormal(PLAN3BIT, draw_buffer, 0, 0, 0, 0, 320, 320, 137);
 }
 
 //36678
@@ -780,8 +1109,15 @@ void LOAD_VIGNET_GAME(mem_t* mem) {
 }
 
 //3681C
-void LOAD_CREDITS_VIGNET(s32 a1, s32 a2, s16 a3) {
-    print_once("Not implemented: LOAD_CREDITS_VIGNET"); //stub
+void LOAD_CREDITS_VIGNET(mem_t* first_mem, mem_t* second_mem) {
+    static const s32 credits_vignet_ids[8] = {52, 58, 55, 53, 56, 54, 59, 57};
+
+    for (s16 i = 0; i < 4; ++i) {
+        SwapPlan2PlanVignInVignet(first_mem, credits_vignet_ids[i], i);
+    }
+    for (s16 i = 4; i < COUNT(credits_vignet_ids); ++i) {
+        SwapPlan2PlanVignInVignet(second_mem, credits_vignet_ids[i], i);
+    }
 }
 
 //36880
@@ -834,7 +1170,7 @@ void DEPART_LEVEL(void) {
     num_level = num_level_choice;
     if (!fin_du_jeu) {
 
-        if (byte_CFA2A) {
+        if (cdrom_launch_drive_matches) {
             s16 text_x = 160;
             s16 text_y = 190;
             if (get_casse_brique_active()) {
@@ -871,7 +1207,7 @@ void DEPART_LEVEL(void) {
 //36B0C
 void REMOVE_FICHIER(void) {
     char filename[512];
-    snprintf(filename, 512, SAVE_DIR PATH_SEP "RAYMAN%d.SAV", fichier_selectionne);
+    get_save_slot_path(filename, sizeof(filename), fichier_selectionne);
     remove(filename);
 }
 
@@ -1031,10 +1367,9 @@ void START_WORLD_VIGNET(void) {
     SWAP_BUFFERS();
     DISPLAY_LOADING();
 
-    // Do loading screen effect (TODO)
-    if (sub_38208(9, 100, DrawBufferNormal, DrawBufferNormal)) {
-        sub_38258();
-        sub_38290();
+    if (InitWorldVignetteTransitionIn(9, 100, DrawBufferNormal, DrawBufferNormal)) {
+        RunWorldVignetteTransition();
+        FreeWorldVignetteTransition();
         DISPLAY_LOADING();
     }
 
@@ -1050,10 +1385,9 @@ void START_WORLD_VIGNET(void) {
 
 //36F48
 void END_WORLD_VIGNET(void) {
-    // Do loading screen effect (TODO)
-    if (sub_38220(9, 100, display_buffer, DrawBufferNormal)) {
-        sub_38258();
-        sub_38290();
+    if (InitWorldVignetteTransitionOut(9, 100, display_buffer, DrawBufferNormal)) {
+        RunWorldVignetteTransition();
+        FreeWorldVignetteTransition();
     }
     fade_out(2, &rvb_plan3);
     current_rvb = rvb_save;
@@ -1143,9 +1477,7 @@ bool SelectButPressed(void) {
 void ToDoAtExit(void) {
     Reset_Clavier();
 //    set_speaker_off();
-    if (MusicCdActive) {
-        DoneMusic();
-    }
+    DoneMusic(); // This is conditional on MusicCdActive in DOS, but we run it unconditionally because a disabled track may still own its decoder.
     if (ModeVideoActuel != MODE_TEXT) {
         InitTextMode();
     }
