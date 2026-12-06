@@ -13,7 +13,7 @@ Requires the [KallistiOS](https://kos-docs.dreamcast.wiki/) toolchain with the
 
 ```
 source /opt/toolchains/dc/kos/environ.sh
-make -f Makefile.dc          # builds rayverse.elf (for dcload / Flycast ELF boot)
+make                         # builds rayverse.elf (for dcload / Flycast ELF boot)
 tools/make_cdi.sh            # builds a bootable rayverse.cdi (data + music)
 ```
 

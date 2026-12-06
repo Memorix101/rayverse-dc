@@ -20,7 +20,7 @@ Release/
 *.ilk
 *.obj
 *.sbr
-
+*.o
 *.cdi
 
 *.Identifier
@@ -74,3 +74,7 @@ header.iso
 rayverse.cdi_sd.iso
 
 *.elf
+src/rayverse.o
+src/stb_vorbis.o
+
+*.o

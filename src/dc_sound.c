@@ -78,10 +78,9 @@ void dc_music_play(s32 game_track, bool looping) {
     if (game_track < 2 || game_track > 99) {
         return;
     }
-    // The game's CD loop logic (TestCdLoop) restarts the current track based on a stubbed
-    // DOS timer and fires far too often. Restarting means re-reading and re-parsing the
-    // .ogg from disc (a visible hitch), and our looping tracks repeat by themselves anyway,
-    // so a restart of the already-playing track is simply ignored.
+    // Restarting means re-reading and re-parsing the .ogg from disc (a visible hitch), and
+    // our looping tracks repeat by themselves anyway, so a restart of the already-playing
+    // track is simply ignored.
     if (looping && dc_music_track_looping && game_track == dc_music_current_track &&
         sndoggvorbis_isplaying()) {
         return;
@@ -91,7 +90,15 @@ void dc_music_play(s32 game_track, bool looping) {
     if (sndoggvorbis_isplaying()) {
         sndoggvorbis_stop();
     }
-    sndoggvorbis_start(path, looping ? 1 : 0);
+    // Opened by us instead of sndoggvorbis_start() to keep it off the GD-ROM stream path
+    // (see dc_fopen_cd). sndoggvorbis owns the file from here on, also if it fails.
+    FILE* fp = dc_fopen_cd(path);
+    if (!fp) {
+        printf("Music: couldn't open %s\n", path);
+        dc_music_current_track = 0;
+        return;
+    }
+    sndoggvorbis_start_fd(fp, looping ? 1 : 0);
     dc_music_track_looping = looping;
     dc_music_current_track = game_track;
     dc_music_start_ms = timer_ms_gettime64();

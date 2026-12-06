@@ -836,7 +836,9 @@ bool LoadOptionsOnDisk(void) {
     snprintf(path, sizeof(path), "%sRAYMAN.CFG", CheminSauvegarde);
     mem_t* mem = read_save_file(path);
     if (mem) {
-        if (mem->len != 0x84) {
+        // Shorter is corrupt; longer is accepted because a file read back from a Dreamcast
+        // VMU is padded to its 512-byte block size.
+        if (mem->len < 0x84) {
             free(mem);
             return false;
         }

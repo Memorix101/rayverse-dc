@@ -50,8 +50,8 @@ cdda_define=0
 if [ "$MUSIC" = "cdda" ]; then
     cdda_define=1
 fi
-make -C "$root" -f Makefile.dc clean >/dev/null
-make -C "$root" -f Makefile.dc DC_MUSIC_CDDA="$cdda_define"
+make -C "$root" -f Makefile clean >/dev/null
+make -C "$root" -f Makefile DC_MUSIC_CDDA="$cdda_define"
 
 # Stage the disc data directory: /cd/data
 # The filenames are DOS 8.3 already, so ISO9660's single-dot rule is safe.
